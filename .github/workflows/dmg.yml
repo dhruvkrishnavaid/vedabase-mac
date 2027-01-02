@@ -1,0 +1,42 @@
+name: Build DMG
+
+# Run by hand for a test build, or push a tag (v2, v3...) to publish it as a release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # The installed VedaBase and Wine aren't in git; reuse the ones inside the v1 release.
+      - name: Get Wine and VedaBase from the v1 release
+        run: |
+          gh release download v1 --pattern VedaBase.dmg --dir base
+          hdiutil attach -nobrowse -readonly -mountpoint "$PWD/base/mnt" base/VedaBase.dmg
+          R=base/mnt/VedaBase.app/Contents/Resources
+          mkdir -p "build/wine/Wine Devel.app/Contents/Resources"
+          cp -R "$R/wine" "build/wine/Wine Devel.app/Contents/Resources/wine"
+          cp -R "$R/prefix" build/prefix
+          hdiutil detach "$PWD/base/mnt"
+          rm base/VedaBase.dmg
+
+      - run: bash package.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: VedaBase
+          path: dist/VedaBase.dmg
+          compression-level: 0
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" dist/VedaBase.dmg --title "VedaBase for Mac $GITHUB_REF_NAME" --generate-notes

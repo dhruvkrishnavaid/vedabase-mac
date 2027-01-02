@@ -19,7 +19,8 @@ rm -rf "$C/Nfo" "$C/Fonts" "$C/Spec" "$C/Install.exe" "$C/Bhaktivedanta VedaBase
 rm -rf "$C"/users/*/AppData/Local/Temp/*
 
 # Remove this Mac's username, hostname and font list.
-mv "$C/users/$ME" "$C/users/vedabase"
+# (Already renamed when the input comes from an earlier dmg.)
+[ -d "$C/users/$ME" ] && mv "$C/users/$ME" "$C/users/vedabase"
 for f in "$RES"/prefix/{system,user,userdef}.reg; do
   LC_ALL=C sed -i '' \
     -e '/="Z:\\\\/d' \
