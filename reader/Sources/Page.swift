@@ -55,6 +55,7 @@ struct PageView: NSViewRepresentable {
         private var jump: Jump?
         private var moving = false  // ignore scroll events we caused
         private var settling: Task<Void, Never>?
+        private var arriving = false  // a jump is set but the page isn't there yet: a shorter page moves by itself
 
         init(_ model: ReaderModel) { self.model = model }
 
@@ -71,6 +72,7 @@ struct PageView: NSViewRepresentable {
 
         func show(_ book: Book, _ passages: [Passage], _ style: PageStyle, _ jump: Jump) {
             let changed = style != self.style || passages.first?.id != self.passages.first?.id
+            if changed || jump != self.jump { arriving = true }
             if changed, let text {
                 self.book = book
                 self.passages = passages
@@ -97,6 +99,7 @@ struct PageView: NSViewRepresentable {
         /// Until then, movement comes from layout and not from the reader.
         private func settle() {
             scrollTo(model.position)
+            arriving = false
             settling?.cancel()
             settling = Task {
                 try? await Task.sleep(for: .milliseconds(400))
@@ -129,7 +132,7 @@ struct PageView: NSViewRepresentable {
         }
 
         @objc private func scrolled() {
-            guard !moving, settling == nil, let scroll, let text, let manager = text.layoutManager, let container = text.textContainer,
+            guard !moving, !arriving, settling == nil, let scroll, let text, let manager = text.layoutManager, let container = text.textContainer,
                   !starts.isEmpty else { return }
             // The block just below the toolbar is the one being read.
             let y = scroll.contentView.bounds.minY + scroll.contentInsets.top + 60 - text.textContainerOrigin.y
