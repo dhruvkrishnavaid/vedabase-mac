@@ -268,7 +268,7 @@ struct Cover: View {
 
     private static func art(_ code: String) -> NSImage? {
         if let known = arts[code] { return known }
-        let image = Bundle.main.url(forResource: code, withExtension: "jpg", subdirectory: "covers").flatMap(NSImage.init(contentsOf:))
+        let image = LibraryFiles.file("covers/\(code).jpg").flatMap(NSImage.init(contentsOf:))
         arts[code] = .some(image)
         return image
     }

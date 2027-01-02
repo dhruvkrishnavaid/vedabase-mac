@@ -1,6 +1,6 @@
 name: Build DMG
 
-# Run by hand for a test build, or push a tag (v2, v3...) to publish it as a release.
+# Run by hand for a test build, or push a tag (v2, v3...) to publish both apps as a release.
 on:
   push:
     tags: ['v*']
@@ -9,11 +9,13 @@ on:
 permissions:
   contents: write
 
+env:
+  GH_TOKEN: ${{ github.token }}
+
 jobs:
-  dmg:
+  vedabase:
     runs-on: macos-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
@@ -37,6 +39,43 @@ jobs:
           path: dist/VedaBase.dmg
           compression-level: 0
 
-      - name: Publish release
-        if: github.ref_type == 'tag'
-        run: gh release create "$GITHUB_REF_NAME" dist/VedaBase.dmg --title "VedaBase for Mac $GITHUB_REF_NAME" --generate-notes
+  reader:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: |
+          xcodebuild -version
+          if [ "$GITHUB_REF_TYPE" = tag ]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
+          bash reader/package.sh
+
+      - name: Check the dmg
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$PWD/mnt" dist/VedaBase-Reader.dmg
+          APP="mnt/VedaBase Reader.app"
+          codesign --verify --strict "$APP"
+          "$APP/Contents/MacOS/Reader" & PID=$!
+          sleep 10
+          kill $PID  # fails if the app crashed on opening
+          wait $PID || true
+          hdiutil detach "$PWD/mnt"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: VedaBase-Reader
+          path: dist/VedaBase-Reader.dmg
+          compression-level: 0
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [vedabase, reader]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" dist/VedaBase.dmg dist/VedaBase-Reader.dmg --title "VedaBase for Mac $GITHUB_REF_NAME" --notes-file release-notes.md --generate-notes

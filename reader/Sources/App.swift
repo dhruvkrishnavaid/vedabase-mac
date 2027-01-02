@@ -1,15 +1,12 @@
-import CoreText
 import SwiftUI
 
 @main
 struct ReaderApp: App {
-    private let model = ReaderModel.shared
+    @State private var hasLibrary = LibraryFiles.folder != nil
+    private var model: ReaderModel { .shared }  // needs a library, so nothing may ask for it before there is one
 
     init() {
-        // The Devanagari and Bengali in the export are drawn with VedaBase's own fonts.
-        for url in Bundle.main.urls(forResourcesWithExtension: "ttf", subdirectory: nil) ?? [] {
-            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
-        }
+        LibraryFiles.registerFonts()
         // onSubmit(of: .search) doesn't fire for a sidebar search field on macOS, so catch Return here.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.charactersIgnoringModifiers == "\r",
@@ -23,26 +20,45 @@ struct ReaderApp: App {
 
     var body: some Scene {
         Window("VedaBase Reader", id: "main") {
-            ContentView().environment(model).frame(minWidth: 760, minHeight: 480)
+            Group {
+                if hasLibrary {
+                    ContentView().environment(model)
+                } else {
+                    WelcomeView {
+                        LibraryFiles.registerFonts()
+                        hasLibrary = true
+                    }
+                }
+            }
+            .frame(minWidth: 760, minHeight: 480)
         }
         .defaultSize(width: 1180, height: 820)
         .commands {
             CommandGroup(after: .textEditing) {
-                Button("Find") { model.searchFocused = true }.keyboardShortcut("f")
-                Button("Find a Verse…") { model.showFinder() }.keyboardShortcut("f", modifiers: [.command, .shift])
+                Group {
+                    Button("Find") { model.searchFocused = true }.keyboardShortcut("f")
+                    Button("Find a Verse…") { model.showFinder() }.keyboardShortcut("f", modifiers: [.command, .shift])
+                }
+                .disabled(!hasLibrary)
             }
             CommandMenu("Go") {
-                Button("Library") { model.showLibrary() }.keyboardShortcut("l")
-                Button("Switch Book…") { model.switching = true }.keyboardShortcut("o")
-                Divider()
-                Button("Back") { model.back() }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
-                    .disabled(model.history.isEmpty)
-                Button("Previous Chapter") { model.step(-1) }.keyboardShortcut("[")
-                Button("Next Chapter") { model.step(1) }.keyboardShortcut("]")
+                Group {
+                    Button("Library") { model.showLibrary() }.keyboardShortcut("l")
+                    Button("Switch Book…") { model.switching = true }.keyboardShortcut("o")
+                    Divider()
+                    Button("Back") { model.back() }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                        .disabled(!hasLibrary || model.history.isEmpty)
+                    Button("Previous Chapter") { model.step(-1) }.keyboardShortcut("[")
+                    Button("Next Chapter") { model.step(1) }.keyboardShortcut("]")
+                }
+                .disabled(!hasLibrary)
             }
             CommandGroup(before: .toolbar) {
-                Button("Bigger Text") { model.zoom(1) }.keyboardShortcut("+")
-                Button("Smaller Text") { model.zoom(-1) }.keyboardShortcut("-")
+                Group {
+                    Button("Bigger Text") { model.zoom(1) }.keyboardShortcut("+")
+                    Button("Smaller Text") { model.zoom(-1) }.keyboardShortcut("-")
+                }
+                .disabled(!hasLibrary)
                 Divider()
             }
         }

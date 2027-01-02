@@ -278,7 +278,7 @@ struct Typesetter {
 
     /// The block holds the file's name.
     private func picture(_ name: String) -> NSAttributedString? {
-        guard let url = Bundle.main.url(forResource: name, withExtension: nil, subdirectory: "pictures"),
+        guard let url = LibraryFiles.file("pictures/" + name),
               let image = NSImage(contentsOf: url), let pixels = image.representations.first else { return nil }
         let scale = min(style.size * 36 / Double(pixels.pixelsWide), style.size * 40 / Double(pixels.pixelsHigh))
         let bounds = NSSize(width: Double(pixels.pixelsWide) * scale, height: Double(pixels.pixelsHigh) * scale)

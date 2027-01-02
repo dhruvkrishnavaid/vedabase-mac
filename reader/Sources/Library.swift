@@ -67,9 +67,9 @@ final class Library {
     let books: [Book]
 
     private init() {
-        guard let path = Bundle.main.path(forResource: "library", ofType: "db"),
-              sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
-            fatalError("library.db is missing from the app")
+        guard let file = LibraryFiles.file("library.db"),
+              sqlite3_open_v2(file.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+            fatalError("Opened the reader without a library")
         }
         var chapters: [Int: [Chapter]] = [:]
         Self.query(db, "SELECT id, book, part, number, name, first, last FROM chapter ORDER BY id") { row in

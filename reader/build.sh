@@ -1,17 +1,25 @@
 #!/bin/bash
-# Build reader/build/VedaBase Reader.app. Run convert.py first to make library.db (and pictures.py before it, for the plates).
+# Build reader/build/VedaBase Reader.app.
+# With library.db here (see convert.py, and pictures.py before it for the plates), the books go inside the app, and also into
+# build/VedaBase Library for the app without them. "build.sh --without-books" makes that app, which asks for the folder.
 set -euo pipefail
 cd "$(dirname "$0")"
 APP="build/VedaBase Reader.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/icon.iconset
 xcrun swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macos15 Sources/*.swift -o "$APP/Contents/MacOS/Reader"
-cp library.db "$APP/Contents/Resources/"
-# Printed covers, named by book code (covers/Bg.jpg), from vedabase.io. They are BBT's, so they stay out of the repository.
-if [ -d covers ]; then cp -R covers "$APP/Contents/Resources/"; fi
-# The plates of the 1972 Srimad-Bhagavatam, saved by pictures.py.
-if [ -d "../pictures/Srimad-Bhagavatam 1972" ]; then cp -R "../pictures/Srimad-Bhagavatam 1972" "$APP/Contents/Resources/pictures"; fi
-for f in INDEVR20 RMDEVA INBENR11 INBENI11; do cp "../source/Fonts/$f.TTF" "$APP/Contents/Resources/$f.ttf"; done
+LIB="build/VedaBase Library"
+rm -rf "$LIB"
+if [ -f library.db ]; then
+  mkdir "$LIB"
+  cp library.db "$LIB/"
+  for f in INDEVR20 RMDEVA INBENR11 INBENI11; do cp "../source/Fonts/$f.TTF" "$LIB/$f.ttf"; done
+  # Printed covers, named by book code (covers/Bg.jpg). They are BBT's, so they stay out of the repository.
+  if [ -d covers ]; then cp -R covers "$LIB/"; fi
+  # The plates of the 1972 Srimad-Bhagavatam, saved by pictures.py.
+  if [ -d "../pictures/Srimad-Bhagavatam 1972" ]; then cp -R "../pictures/Srimad-Bhagavatam 1972" "$LIB/pictures"; fi
+  if [ "${1:-}" != --without-books ]; then cp -R "$LIB/" "$APP/Contents/Resources/"; fi
+fi
 
 swift ../icon.swift build/icon.png
 for n in 16 32 128 256 512; do
@@ -20,7 +28,7 @@ for n in 16 32 128 256 512; do
 done
 iconutil -c icns build/icon.iconset -o "$APP/Contents/Resources/icon.icns"
 
-cat > "$APP/Contents/Info.plist" <<'PLIST'
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -29,9 +37,10 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>Reader</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.3</string>
+  <key>CFBundleShortVersionString</key><string>${VERSION:-2.0}</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
 codesign --force --sign - "$APP"
+codesign --verify --strict "$APP"
