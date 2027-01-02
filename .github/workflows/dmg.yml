@@ -1,6 +1,6 @@
 name: Build DMG
 
-# Run by hand for a test build, or push a tag (v2, v2.1...) to publish it as a release.
+# Push a tag (v2, v2.1...) to publish VedaBase with its library inside. Run by hand to test the build without publishing.
 on:
   push:
     tags: ['v*']
@@ -18,11 +18,25 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The text, covers and pictures are the BBT's. Take this out only once they agree to a public release.
+      - name: Check that the repository is private
+        if: ${{ !github.event.repository.private }}
+        run: |
+          echo "::error::The dmg holds the BBT's books, so it is only built while this repository is private."
+          exit 1
+
+      # Too big for git: see "Update the library" in the README.
+      - name: Get the library
+        run: |
+          gh release download library --pattern VedaBase-Library.zip --dir reader/build
+          ditto -x -k reader/build/VedaBase-Library.zip reader/build
+          rm reader/build/VedaBase-Library.zip
+
       - name: Build
         run: |
           xcodebuild -version
           if [ "$GITHUB_REF_TYPE" = tag ]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
-          bash reader/package.sh
+          bash reader/package.sh --with-books
           mv dist/VedaBase-*.dmg dist/VedaBase.dmg
 
       - name: Check the dmg
@@ -30,17 +44,13 @@ jobs:
           hdiutil attach -nobrowse -readonly -mountpoint "$PWD/mnt" dist/VedaBase.dmg
           APP=mnt/VedaBase.app
           codesign --verify --strict "$APP"
+          cmp "$APP/Contents/Resources/library.db" "reader/build/VedaBase Library/library.db"
           "$APP/Contents/MacOS/Reader" & PID=$!
           sleep 10
+          lsof -p $PID | grep "Resources/library.db"  # the app is reading the books in the dmg
           kill $PID  # fails if the app crashed on opening
           wait $PID || true
           hdiutil detach "$PWD/mnt"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: VedaBase
-          path: dist/VedaBase.dmg
-          compression-level: 0
 
       - name: Publish release
         if: github.ref_type == 'tag'

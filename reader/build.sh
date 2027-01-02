@@ -9,8 +9,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/icon.iconset
 xcrun swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macos15 Sources/*.swift -o "$APP/Contents/MacOS/Reader"
 LIB="build/VedaBase Library"
-rm -rf "$LIB"
 if [ -f library.db ]; then
+  rm -rf "$LIB"
   mkdir "$LIB"
   cp library.db "$LIB/"
   for f in INDEVR20 RMDEVA INBENR11 INBENI11; do cp "../source/Fonts/$f.TTF" "$LIB/$f.ttf"; done
@@ -18,8 +18,8 @@ if [ -f library.db ]; then
   if [ -d covers ]; then cp -R covers "$LIB/"; fi
   # The plates of the 1972 Srimad-Bhagavatam, saved by pictures.py.
   if [ -d "../pictures/Srimad-Bhagavatam 1972" ]; then cp -R "../pictures/Srimad-Bhagavatam 1972" "$LIB/pictures"; fi
-  if [ "${1:-}" != --without-books ]; then cp -R "$LIB/" "$APP/Contents/Resources/"; fi
-fi
+fi  # otherwise a finished library may be there already, as on GitHub
+if [ -d "$LIB" ] && [ "${1:-}" != --without-books ]; then cp -R "$LIB/" "$APP/Contents/Resources/"; fi
 
 swift ../icon.swift build/icon.png
 for n in 16 32 128 256 512; do

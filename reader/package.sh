@@ -1,6 +1,7 @@
 #!/bin/bash
-# Build dist/VedaBase-2.dmg (or the number in VERSION), without books, which is what goes on GitHub.
-# "package.sh --with-books" puts the library inside the app. The books are BBT's: share that one only with their permission.
+# Build dist/VedaBase-2.dmg (or the number in VERSION) without books.
+# "package.sh --with-books" puts the library inside the app, as the releases have it. The books are BBT's: share that one
+# only with their permission.
 set -euo pipefail
 cd "$(dirname "$0")"
 export VERSION="${VERSION:-2}"
@@ -9,7 +10,7 @@ STAGE=build/dmg
 VOLUME="VedaBase"
 
 if [ "${1:-}" = --with-books ]; then
-  [ -f library.db ] || { echo "Run convert.py first to make library.db." >&2; exit 1; }
+  [ -f library.db ] || [ -f "build/VedaBase Library/library.db" ] || { echo "Run convert.py first to make library.db." >&2; exit 1; }
   OUT="../dist/VedaBase-$VERSION-with-books.dmg"
   bash build.sh
   LIBRARY=""

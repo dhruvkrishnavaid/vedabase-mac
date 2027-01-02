@@ -4,11 +4,11 @@ A native Mac app for reading Bhaktivedanta VedaBase, for Apple Silicon and macOS
 
 Version 2 takes over from version 1, which ran the Windows VedaBase in Wine. It has the 38 books and the rest of the archive: lectures and conversations, letters, Back to Godhead, the Vyāsa-pūjā books, the writings of past ācāryas and more. Left out are the register of disciples, which holds private people's details, and the lists of links and photos.
 
-Releases come without the text: you add your own library.
+Releases have the whole library inside. The text, covers and pictures are the Bhaktivedanta Book Trust's, so they are not in git, and this repository stays private unless the BBT agrees to a public release.
 
 ## Make a library
 
-The books are the Bhaktivedanta Book Trust's, so they aren't here. You need your own copy of VedaBase 2003, and Xcode.
+You need your own copy of VedaBase 2003, and Xcode.
 
 1. In VedaBase, export the whole infobase as RTF to `C:`, then save it as `source/export.rtf`. Copy VedaBase's `Fonts` folder to `source/Fonts`.
 2. Optional, for the plates of the 1972 *Śrīmad-Bhāgavatam*: `python3 -I reader/pictures.py "Bhaktivedanta Vedabase 2003.nfo" pictures`
@@ -20,9 +20,18 @@ This makes `reader/build/VedaBase Library`, the folder the app asks for, and `re
 
 ## Build the dmg
 
-`bash reader/package.sh` makes `dist/VedaBase-2.dmg` without books. Add `--with-books` for a copy of your own with them inside.
+`bash reader/package.sh --with-books` makes `dist/VedaBase-2-with-books.dmg`. Without `--with-books` the app comes empty and asks for a library folder.
 
-Push a tag such as `v2` and `.github/workflows/dmg.yml` builds the dmg without books and publishes it, with the text in `release-notes.md`. Run the workflow by hand to get a test build without publishing.
+Push a tag such as `v2` and `.github/workflows/dmg.yml` builds the dmg with the library inside and publishes it, with the text in `release-notes.md`. Run the workflow by hand to test the build without publishing.
+
+### Update the library
+
+The workflow takes the library from the release named `library`. After making a new one:
+
+```bash
+ditto -c -k --keepParent "reader/build/VedaBase Library" VedaBase-Library.zip
+gh release upload library VedaBase-Library.zip --clobber
+```
 
 ## Version 1, with Wine
 
