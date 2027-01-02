@@ -9,9 +9,9 @@ PAGE = 4096
 SB, OTHER, MAGAZINE = "Srimad-Bhagavatam 1972", "Covers and portraits", "Sajjana-tosani 1955"
 # By the page they start on.
 NAMES = {
-    121604: (MAGAZINE, "Cover"),
-    121620: (MAGAZINE, "Pages 1"),
-    121664: (MAGAZINE, "Pages 2"),
+    121604: (MAGAZINE, "Sajjana-tosani 1955, cover"),
+    121620: (MAGAZINE, "Sajjana-tosani 1955, pages 1"),
+    121664: (MAGAZINE, "Sajjana-tosani 1955, pages 2"),
     102212: (OTHER, "Acceptance of Sannyasa"),
     154153: (OTHER, "Back to Godhead 1944-1960"),
     137267: (OTHER, "Coming Back"),

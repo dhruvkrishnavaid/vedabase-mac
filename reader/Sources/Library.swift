@@ -3,6 +3,9 @@ import SQLite3
 
 enum Kind: String, CaseIterable {
     case heading, subheading, number, devanagari, bengali, uvaca, verse, synonyms, translation, para, quote, ending, picture
+    case label  // small print: "Audio", the number of a recording
+    case link  // a line of a table of contents
+    case row  // of a table, with tabs between its cells
 }
 
 struct Span { let start, length, flags: Int }  // UTF-16 offsets; flags: 1 italic, 2 bold
@@ -13,6 +16,7 @@ struct Block: Identifiable {
     let kind: Kind
     let text: String
     let spans: [Span]
+    var target: Int?  // the block that a line of a table of contents leads to
 }
 
 /// One verse with everything under it, or a single paragraph outside the verses.
@@ -129,11 +133,13 @@ final class Library {
     func passages(in chapter: Chapter) -> [Passage] {
         var out: [Passage] = []
         let range = chapter.blocks
+        var targets: [Int: Int] = [:]
+        Self.query(db, "SELECT block, target FROM link WHERE block BETWEEN \(range.lowerBound) AND \(range.upperBound)") { targets[$0.int(0)] = $0.int(1) }
         Self.query(db, "SELECT id, ref, kind, text, spans FROM block WHERE id BETWEEN \(range.lowerBound) AND \(range.upperBound)") { row in
             let n = row.string(4).split(separator: " ").compactMap { Int($0) }
             let spans = stride(from: 0, to: n.count - 2, by: 3).map { Span(start: n[$0], length: n[$0 + 1], flags: n[$0 + 2]) }
             let block = Block(id: row.int(0), ref: row.optional(1), kind: Kind(rawValue: row.string(2)) ?? .para,
-                              text: row.string(3), spans: spans)
+                              text: row.string(3), spans: spans, target: targets[row.int(0)])
             if let ref = block.ref, out.last?.ref == ref {
                 out[out.count - 1].blocks.append(block)
             } else {
@@ -141,6 +147,20 @@ final class Library {
             }
         }
         return out
+    }
+
+    /// Counts up when paragraphs are added to the library.
+    private(set) lazy var edition: Int = {
+        var out = 0
+        query("PRAGMA user_version") { out = $0.int(0) }
+        return out
+    }()
+
+    /// Where a place in a book is now that was saved with the library before this one. Both count from the start of the book.
+    func moved(_ offset: Int, in code: String) -> Int {
+        var shift = 0
+        query("SELECT shift FROM moved WHERE code = ? AND first <= \(offset) ORDER BY first DESC LIMIT 1", bind: code) { shift = $0.int(0) }
+        return max(0, offset + shift)
     }
 
     // MARK: Search
@@ -227,7 +247,7 @@ final class Library {
             let rest = row.string(0).dropFirst(stem.count)
             let range = rest.split { !$0.isNumber }.compactMap { Int($0) }
             // Grouped texts ("1.16-18") match any verse inside.
-            if !rest.contains("."), let lo = range.first, let hi = range.last, lo <= path.last!, path.last! <= hi {
+            if !rest.contains("."), let lo = range.first, let hi = range.last, lo <= path.last!, path.last! <= hi, row.int(1) < verse?.block ?? .max {  // "4.29.1" comes before "4.29.1b"
                 verse = Place(book: book, block: row.int(1), label: "\(book.title) \(book.number(row.string(0)))")
             }
         }

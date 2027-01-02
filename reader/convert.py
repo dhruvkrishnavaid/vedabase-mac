@@ -1,8 +1,9 @@
 """Convert Folio's RTF export into the reader's SQLite database.
 
-Usage: python3 -I reader/convert.py source/export.rtf reader/library.db
+Usage: python3 -I reader/convert.py source/export.rtf reader/library.db [the library before this one]
+With the library before this one, readers keep their places although paragraphs were added in between.
 """
-import collections, mmap, multiprocessing, pathlib, re, sqlite3, sys, unicodedata
+import bisect, collections, mmap, multiprocessing, pathlib, re, sqlite3, sys, unicodedata
 
 # The VedaBase fonts put Sanskrit letters on these Latin-1 codes ("Balaram" layout).
 DIACRITICS = dict(zip("äéüåèìëïöòçñùàÿÄÉÜÅÈÌËÏÖÒÇÑÙÀß", "āīūṛṝṅṇñṭḍśṣḥṁḷĀĪŪṚṜṄṆÑṬḌŚṢḤṀḶ"))
@@ -34,8 +35,13 @@ KINDS = {9: "verse", 1452: "verse", 1356: "verse", 2304: "uvaca", 1962: "synonym
          1713: "translation", 2348: "quote", 2314: "quote", 1453: "quote", 1357: "quote", 478: "quote", 1420: "quote",
          2027: "ending", 489: "heading", 2014: "number", 900: "subheading", 938: "subheading", 1957: "subheading",
          473: "subheading", 474: "subheading", 2047: "subheading"}
-PARAS = {None, 761, 1456, 190, 657, 1475, 1522, 1529, 1568, 1559, 1160, 791, 1000, 1105, 1676, 468, 479, 137, 1060}
-SKIP = {236, 2015, 1970, 2043, 134, 612, 1, 484, 2340, 2362, 386, 462, 463, 2074, 897}
+PARAS = {"row", "picture", 463, 462, 2074, 2340, None, 761, 1456, 190, 657, 1475, 1522, 1529, 1568, 1559, 1160, 791, 1000, 1105, 1676, 468, 479, 137, 1060}
+KINDS.update({484: "subheading", 897: "subheading", 2362: "quote"})
+# Small print: "Audio", the number of a recording, "SYNONYMS". The original has links under "Audio", but not the recordings.
+LABELS = {236, 655, 984, 1110, 1122, 2015, 1970, 2043, 612}
+NAMED = {"text", "synonyms", "translation", "purport", "englishsynonyms", "sutra", "audio"}  # the app writes these over a verse itself
+LINKS = 134  # a line of a table of contents
+ANCHOR = re.compile(r"\S*(VB|VedaBase(?=25))(20)?(25)?\s*")  # where a link in the old program leads; it never showed them
 
 GREAT, TEACHINGS, TALKS = "Scriptures", "Studies and teachings", "Talks and short books"
 # (code, title, subtitle, shelf); the small books follow the order of the export.
@@ -82,7 +88,6 @@ SMALL = [
     ("GG", "Gītār Gān", "", GREAT),
 ]
 # The rest of the VedaBase, one volume for each collection: (number in the export, code, title, subtitle, shelf).
-# Left out: lists of links and pictures, the licence, and the register of disciples, which is private people's details.
 WORDS, EARLY, OTHERS = "Lectures and letters", "More from Śrīla Prabhupāda", "Ācāryas, magazines and devotees"
 ARCHIVE = [
     ("06", "LEC", "Lectures and Conversations", "1966–1977", WORDS),
@@ -112,13 +117,18 @@ ARCHIVE = [
     ("28", "EDP", "BBT Editorial Policies", "", OTHERS),
     ("01", "REV", "Book Reviews", "", OTHERS),
     ("30", "GLO", "Glossary", "", OTHERS),
+    ("31", "DIS", "Śrīla Prabhupāda's Disciples", "And his address book", OTHERS),
+    ("00", "VB", "About the VedaBase", "Front matter, contents and licence", OTHERS),
 ]
-# In the archive nearly every style is body text. Codes and audio links are left out.
-ARCHIVE_SKIP = {1, 134, 236, 655, 984, 1110, 1122, 2015, 1970, 2043}
+# In the archive nearly every style is body text.
 ARCHIVE_KINDS = {**{k: v for k, v in KINDS.items() if v != "number"}, **dict.fromkeys(
     (4, 5, 6, 7, 8, 441, 484, 489, 520, 876, 883, 884, 885, 888, 891, 894, 895, 897, 898, 899, 900, 920, 972, 2014, 359), "subheading"),
     **dict.fromkeys((1422, 2334, 2340, 2345), "quote"), 2088: "translation"}
 BYLINES = {886, 887, 960, 961}
+# The pictures that stand in the export, by collection, in their order there. pictures.py saves them.
+PICTURES = {"11": ["Verse, bhumir apo.png", "Verse, yasyasti bhaktir.png", "Verse, tribhir guna-mayair.png", "Verse, na jayate.png", "Verse, yat karosi.png"],
+            "19": ["Srila Prabhupada.png"],
+            "33": ["Srila Prabhupada (Bhagavad-gita 1972).png", "1-04 Bhaktisiddhanta Sarasvati.png", "1-05 Gaura Kisora.png", "1-06 Bhaktivinode.png", "1-07 Panca-tattva.jpg"]}
 TOKEN = re.compile(rb"\\'([0-9a-fA-F]{2})|\\([a-z]+)(-?\d+)? ?|\\([^a-z])|([{}])|([^\\{}\r\n]+)|[\r\n]+")
 
 
@@ -142,6 +152,7 @@ def paragraphs(data):
     Footnotes come at the end of their paragraph, each on a line that starts with NOTE."""
     state = dict(b=0, i=0, v=0, f=0, skip=False, note=False)
     stack, runs, notes, style, fonts = [], [], [], None, set()
+    row = False  # inside a row of a table: its cells become one paragraph with tabs between them
 
     def put(raw):
         if state["skip"]:
@@ -183,7 +194,19 @@ def paragraphs(data):
         elif state["note"] and word in (b"par", b"pard", b"s"):
             if word == b"par":
                 put(b"\n")
-        elif word in (b"par", b"row"):
+        elif word == b"pict":
+            state["skip"] = True  # the picture itself, as digits
+            yield "picture", []
+        elif word == b"trowd":
+            row = True
+        elif word == b"row":
+            row = False
+            yield "row", runs + notes
+            runs, notes = [], []
+            fonts.clear()
+        elif word == b"par" and row:
+            put(b"\n")
+        elif word == b"par":
             # Style 9 is transliteration, where a few stray script characters are a slip.
             script = next((k for k, v in SCRIPTS.items() if fonts & v and (style != 9 or fonts <= v)), None)
             yield (script or style), ([(repair(script, *r), *r[1:]) for r in runs] if script else runs) + notes
@@ -199,7 +222,9 @@ def paragraphs(data):
             state["f"] = int(num or 0)
         elif word == b"line":
             put(b"\n")
-        elif word in (b"tab", b"cell"):
+        elif word == b"tab":
+            put(b"  " if row else b"\t")
+        elif word == b"cell":
             put(b"\t")
 
 
@@ -313,14 +338,33 @@ class Converter:
 
     def __init__(self):
         self.books = []  # [(code, title, subtitle, shelf), [chapter]]
-        self.unknown, self.odd = collections.Counter(), collections.Counter()
+        self.unknown, self.odd, self.kept = collections.Counter(), collections.Counter(), collections.Counter()
         self.part = self.verse = None
+        self.fresh = True  # the next text opens a table of contents
+        self.translations = []  # [(line of the contents, the translations under it)]
 
     def start_book(self, book):
+        self.finish()
         self.books.append((book, []))
         self.part = self.verse = None
+        self.fresh = True
+
+    def finish(self):
+        """The old program opened a chapter's translations over its contents. Here they follow it, as a chapter."""
+        if self.translations:
+            contents, seen = self.books[-1][1][-1]["blocks"], ""
+            self.add_chapter(None, TRANSLATIONS)
+            for line, text in self.translations:
+                self.books[-1][1][-1]["blocks"] += [(None, "subheading", line, [])] + [(None, "para", t, []) for t in text.split("\n") if t.strip()]
+                seen += plain(text)
+            for i, (ref, kind, text, spans) in enumerate(contents):
+                if kind == "link" and NOTE in text and plain(text.split(NOTE, 1)[1]) in seen:
+                    contents[i] = (ref, kind, text.split(NOTE)[0], spans)
+            self.translations = []
 
     def start_chapter(self, title):
+        self.finish()
+        self.fresh = False
         (code, book_title, *_), chapters = self.books[-1]
         title = re.sub(rf"^{code}\b:?\s*", "", " ".join(title.split()), flags=re.I).rstrip("—").strip()
         if code == "LoB" and title.startswith("verse "):  # each verse is its own chapter there; join them
@@ -348,46 +392,84 @@ class Converter:
         if style in (2354, 7):
             # Grouped texts read "Bg 11.26, Bg 11.27, Bg 11.26–27"; the last part names the group.
             label = flatten(runs, hidden=True)[0].split(",")[-1].strip()
-            if re.search(r"\d$", label) and re.match(r"[^\d]{1,14}[\d.]+(\D\d+)?$", label):
+            if re.match(r"[^\d]{1,14}[\d.]*\d[ab]?(\D\d+[ab]?)?$", label):
                 self.verse = re.sub(r":|\b(verse|mantra|Vs|Text)\b ?", "", label).replace("  ", " ")
                 return
             if not label:
                 return
             self.verse, style = None, 900
-        if style == 4:
-            self.part = flatten(runs, hidden=True)[0].strip().replace("—", ": ")
+        if style == 4 or style == 386:
+            self.finish()
+            self.part, self.fresh = flatten(runs, hidden=True)[0].strip().replace("—", ": "), True
             return
         if style in (5, 6):
             title = flatten(runs, hidden=True)[0].strip()
             if title:
                 self.start_chapter(title)
             return
-        text, spans = flatten(runs)
-        if style in SKIP or not text.strip():
+        # Folio's export marks much as hidden that the old program showed.
+        unseen = all(v or not t.strip() for t, _, _, v in runs)
+        text, spans = flatten(runs, hidden=True)
+        if style == 1 or not text.strip() or unseen and ANCHOR.fullmatch(text.split()[-1]):
             return
-        kind = style if style in SCRIPTS else KINDS.get(style, "para")
+        if self.fresh or not chapters:
+            self.finish()
+            self.add_chapter(None, self.books[-1][0][1])
+            self.fresh = False
+        chapter = chapters[-1]
+        blocks = chapter["blocks"]
+        if text.startswith("AaPaSTae_"):
+            style = "devanagari"  # SB 10.41.15 has lost its font
+        kind = style if style in SCRIPTS else "row" if style == "row" else KINDS.get(style, "para")
+        if style == LINKS:
+            line, *under = text.split(NOTE, 1)
+            line = re.sub(r"^\s*(•\s*)?", "", line).strip()
+            if line.startswith("Translations") and under:
+                above = next((t.split(NOTE)[0] for _, k, t, _ in reversed(blocks) if k == "link"), chapter["name"])
+                self.translations.append((above, under[0]))
+                under = []
+            blocks.append((None, "link", NOTE.join([line] + under), []))
+            return
+        if style in LABELS or style == 2047 and unseen:
+            if self.verse and plain(text) in NAMED - {"audio"}:
+                return
+            kind = "label"
+        if style == 2087 and unseen and text.startswith("Text "):
+            kind = "para"  # the Bhagavad-gītā again, under the Bengali of the Gītār Gān
         if kind in SCRIPTS and NOTE in text:
             text, spans = text.split(NOTE)[0], []  # the script fonts can't show it
-        if not chapters:
-            self.add_chapter(None, self.books[-1][0][1])
-        blocks = chapters[-1]["blocks"]
-        if kind == "heading":
-            if blocks:
-                kind = "para"  # some books set body text in the heading style
-            else:  # "- Chapter 1 -\nTitle": the app shows the number itself
-                text, spans = re.sub(r"^\d+\. ", "", " ".join(text.split("\n", 1)[-1].split())), []
-        if style not in KINDS and style not in PARAS and style not in SCRIPTS:
+        if kind in ("heading", "subheading"):
+            name = plain(re.sub(r"^\s*-?\s*chapter\s+\w+\b\s*-?[:\s]*", "", without_notes([(text, 0, 0, 0)])[0][0], flags=re.I))
+            opening = all(k in ("label", "subheading") for _, k, _, _ in blocks)
+            if not name or blocks and plain(blocks[-1][2]) == plain(text):
+                return
+            if not unseen and blocks and blocks[-1][1] == "subheading" and plain(blocks[-1][2]).endswith(plain(text)):
+                blocks.pop()  # "NoI Preface", hidden, over "Preface"
+            if kind == "heading" and not blocks or opening and style == 489:  # "- Chapter 1 -\nTitle": the app shows the number itself
+                first, *rest = text.strip().split("\n", 1)
+                if rest and not re.fullmatch(r"\W*(chapter|canto|mantra|verse|text|part|appendix)\b.{0,24}", first.strip(), re.I):
+                    self.kept[first.strip()] += 1
+                    rest = [re.sub(r"(:|\b(?:the|of|and))\s*\n", r"\1 ", text.strip()).replace("\n", " – ")]
+                blocks.insert(0, (None, "heading", re.sub(r"^\d+\. ", "", " ".join((rest or [first])[0].split())), []))
+                return
+            if opening and name == plain(chapter["name"]):
+                return
+            kind = "subheading" if unseen or len(text) < 120 else "para"  # some books set body text in the heading style
+        if style not in KINDS and style not in PARAS and style not in SCRIPTS and style not in LABELS:
             self.unknown[style] += 1
         if kind not in SCRIPTS:
             self.odd.update(c for c in text if ord(c) > 126 and c not in KNOWN)
         blocks.append((self.verse, kind, text, spans))
 
 
+TRANSLATIONS = "Translations"
+EDITION = 3  # count up when paragraphs are added or taken out: the app then moves the places it saved (see moved)
 KNOWN = set("".join(DIACRITICS.values())) | set("—–‘’“”…•\xa0")
 
 
 VERSES = re.compile(r"(Text|Mantra|Purport|Synonyms|Translation)\b|.*\d\.\d+(, 19\d\d)?$", re.I)  # too small for a chapter
 TOPS, CHAPTER_LEVELS, LONG = {2, 3, 386, 359}, (1134, 6, 7, 489, 900, 897), 400
+LETTER = 1134
 
 
 def plain(s):
@@ -417,7 +499,7 @@ def split(items, levels=CHAPTER_LEVELS):
     for item in items:
         # A heading right after another one, as a temple above its first offering, opens the same chapter.
         if item[0] == levels[level] and not VERSES.match(item[2]):
-            out.append((letter(item[2]) if item[0] == 1134 else title(item[2]), []))
+            out.append((letter(item[2]) if item[0] == LETTER else title(item[2]), [item] if item[0] == LETTER else []))
         else:
             out[-1][1].append(item)
     done = []
@@ -431,16 +513,29 @@ def split(items, levels=CHAPTER_LEVELS):
 def archive(src, number):
     """Read one collection of the archive into a volume. Its headings become parts and chapters."""
     book = next(b for b in ARCHIVE if b[0] == number)
+    pictures = iter(PICTURES.get(number, ()))
     parts, top, year, ref = [(None, [])], None, None, None
-    for style, runs in paragraphs(collection(src, number)):
-        hidden = all(v or not t.strip() for t, _, _, v in runs)
-        runs = [(t, i, b, v and len(t.strip()) != 1) for t, i, b, v in runs]  # the Ś of some titles is hidden by mistake
-        if style in TOPS or style in CHAPTER_LEVELS or style in (4, 920, 1135, 2354):
-            runs = without_notes(runs)
-        text, spans = flatten(runs, hidden=hidden or style in TOPS or style in (2354, 4, 920))
-        if not text.strip() or style in ARCHIVE_SKIP or re.fullmatch(r"\s*Audio\s*|\S+VB25", text):
+    about = number == "00"  # the beginning of the VedaBase, and the two collections that are only lists
+    for style, runs in paragraphs(b"".join(collection(src, n) for n in ("00", "32", "34")) if about else collection(src, number)):
+        if style == "picture":
+            parts[-1][1].append((style, None, next(pictures), "picture", []))
             continue
-        if style == 920:
+        unseen = all(v or not t.strip() for t, _, _, v in runs)
+        seen = plain("".join(t for t, _, _, v in runs if not v))
+        # Folio's export marks much as hidden that the old program showed, but some of it is the same title again.
+        runs = [r for r in runs if not (r[3] and not unseen and len(plain(r[0])) > 9 and (plain(r[0]) == seen or r[0].count(r[0][:20]) > 1))]
+        heading = style in TOPS or style in CHAPTER_LEVELS or style in (4, 920, 1135, 2354)
+        under = [r for r in runs[len(without_notes(runs)):]] if heading else []
+        if heading:
+            runs = without_notes(runs)
+        text, spans = flatten(runs, hidden=True)
+        if heading and unseen:
+            text = re.sub(r"(VB|VedaBase(?=25))(20)?25$", "", text)
+        if about and style == 1:
+            style = 2
+        if not text.strip() or style == 1 or unseen and ANCHOR.fullmatch(text.split()[-1]):
+            continue
+        if style == 920 and re.match(r"19\d\d Corr", text):
             year, ref = text.split()[0], None
             parts.append((year, []))
         elif style in TOPS or style == 4:
@@ -450,39 +545,169 @@ def archive(src, number):
                 name = f"{title(text)} {year}"
             else:
                 name = " · ".join(x for x in (top, title(text)) if x)
-            parts.append((name, []))
+            parts.append((name, [] if name != top or name == title(text) else [(900, None, title(text), "subheading", [])]))
             ref = None
         elif style == 2354:
-            label = re.sub(r"[-,\s]+19\d\d.*$|:", "", " ".join(text.split(",")[-1 if "19" not in text else 0].split()))
-            ref = label if re.search(r"\d$", label) and len(label) < 24 else None
+            # "SB 4.29.1a, SB 4.29.2a, SB 4.29.1a-2a, 1974"
+            labels = [x for x in text.split(",") if x.strip() and not re.match(r"\s*19\d\d", x)] or [""]
+            label = re.sub(r"[-,\s]+19\d\d.*$|:", "", " ".join(labels[-1].split()))
+            ref = label if re.search(r"\d[ab]?$|\.invo$", label) and len(label) < 24 else None
         else:
-            if style in (6, 1134, 1135, 489, 441):
+            if style in (6, LETTER, 1135, 489, 441):
                 ref = None
+            if text.strip() == "Audio":
+                style = 236
             if style == 1135:
-                style = 1134
+                style = LETTER
             kind = style if style in SCRIPTS else ARCHIVE_KINDS.get(style, "para")
+            if style == "row":
+                kind = "row"
+            elif style == LINKS:
+                kind, text, spans = "link", re.sub(r"^\s*(•\s*)?", "", text), []
+            elif style in LABELS and len(text) < 60:
+                if ref and plain(text) in NAMED - {"audio"}:
+                    continue
+                kind = "label"
+            elif style == LETTER:
+                kind, text, spans = "heading", re.sub(r"\s*\n[\s—–-]*", "\n", text.strip()), []
+            elif number == "31" and style == 1105 and re.search(r"   \n|   ", text):  # name, place, month, year
+                text, spans = "\t".join(re.sub(r"\s+(?=(19)?\d\d$)", " ", x) for x in re.split(r"\s*\n\s*|\s{3}(?!(?:19)?\d\d$)", text.strip()) if x), []
+                text = re.sub(r"\t(?!(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec))([^\t]*\D) ((?:19)?\d\d)$", r"\t\1\t\2", text)  # no month
             if kind in SCRIPTS:
                 text, spans = text.split(NOTE)[0], []
             if style in BYLINES:
                 spans = [[0, len(text.encode("utf-16-le")) // 2, 1]]
+            if kind == "subheading" and ref and re.fullmatch(re.escape(ref[:ref.rfind(".") + 1]) + r"\d+", text.strip()):
+                ref = text.strip()  # one verse of the Brahma-saṁhitā has its label in the text
             parts[-1][1].append((style, ref, text, kind, spans))
-    chapters = []
+        note = flatten(under, hidden=True)[0].strip() if under else ""
+        if note:
+            parts[-1][1].append((None, ref, note, "para", []))
+    chapters, empty = [], []  # empty: titles of parts with nothing in them, as of an edition over its first book
     for part, items in parts:
-        above = []  # headings with nothing under them
-        for name, items in split(items):
+        if part and not items:
+            empty.append(part)
+            continue
+        above, count = [], len(chapters)  # above: headings with nothing under them
+        cut = [(None, items)] if about else split(items)
+        for at, (name, items) in enumerate(cut):
             blocks = [(ref, kind, text, spans) for _, ref, text, kind, spans in items]
-            if blocks and name:  # the visible twin of a hidden heading
-                a, b = plain(name), plain(blocks[0][2])
-                if blocks[0][1] == "subheading" and b and (b in a or a in b):
-                    blocks.pop(0)
-            if not blocks:
+            heading = blocks.pop(0)[2] if blocks and blocks[0][1] == "heading" else None
+            i = next((i for i, x in enumerate(blocks[:4]) if x[1] != "label"), 0)
+            named = name or (part if at == 0 else None)
+            if blocks and named and blocks[i][1] == "subheading":  # the visible twin of a hidden heading
+                a, b = plain(named), plain(blocks[i][2])
+                if b and (b in a or a in b):
+                    twin = blocks.pop(i)[2]
+                    heading = heading or (title(twin) if len(b) >= len(a) else None)
+                    if a == b:
+                        name = title(twin)  # the better spelled of the two
+            if not blocks and not heading:
                 above += [name] if name else []
-                continue
-            name = " · ".join(above + [name or part or book[2]]) if len(above) < 3 else name or above[-1]
+                if not above or at < len(cut) - 1:
+                    continue
+                name = above.pop()  # the last heading has nothing under it either
+            name = name or part or book[2]
+            above = [x for x in above if plain(x) not in plain(name)]
+            if len(above) < 3 and len(" · ".join(above + [name])) < 120:
+                name = " · ".join(above + [name])
+            else:
+                blocks = [(None, "subheading", x, []) for x in above] + blocks
             above = []
             short = name if len(name) < 120 else name[:110].rsplit(" ", 1)[0].rstrip(" ,.–·—") + "…"
-            chapters.append({"part": part, "number": None, "name": short, "blocks": [(None, "heading", name, [])] + blocks})
+            chapters.append({"part": part, "number": None, "name": short, "blocks": [(None, "heading", heading or name, [])] + blocks})
+        if len(chapters) > count:
+            shown = plain("".join([part or ""] + [b[2] for b in chapters[count]["blocks"][:3]]))
+            chapters[count]["blocks"][1:1] = [(None, "subheading", x, []) for x in empty if plain(x) not in shown and not re.fullmatch(r"19\d\d", x)]
+            empty = []
+    chapters[-1]["blocks"] += [(None, "subheading", x, []) for x in empty]
     return [(book[1:], chapters)], collections.Counter(), collections.Counter()
+
+
+# Pictures the export leaves out without a trace, and the chapters they open: (volume, part, chapter, file).
+COVERS = [
+    ("SCI", "Origins Magazine", "", "Origins.png"),
+    ("SCI", "Consciousness: The Missing Link", "", "Consciousness, the Missing Link.png"),
+    ("SCI", "Vedic Cosmography and Astronomy", "", "Vedic Cosmography and Astronomy.png"),
+    ("DEV", "Coming Back", "", "Coming Back.png"),
+    ("PAM", "The Krishna Consciousness – Movement", "", "The Krishna Consciousness Movement Is Authorized.png"),
+    ("BTP", "", "", "Back to Godhead 1944-1960.png"),
+    ("EAR", "Ethical Problems", "", "Sajjana-tosani 1955, pages 2.jpg"),
+    ("EAR", "Ethical Problems", "", "Sajjana-tosani 1955, pages 1.jpg"),
+    ("EAR", "Ethical Problems", "", "Sajjana-tosani 1955, cover.jpg"),
+    ("EAR", "Divinity of Lord Caitanya", "", "Lord Caitanya.png"),
+    ("CMP", "The Renounced Order of Life", "Acceptance of Sannyāsa", "Acceptance of Sannyasa.png"),
+    ("CK", "", "Savouries", "Recipe photo.png"),
+]
+
+
+def add_covers(books, folder):
+    for code, part, name, file in COVERS:
+        if list(pathlib.Path(folder).glob("*/" + file)):
+            chapters = next(chapters for book, chapters in books if book[0] == code)
+            chapter = next(c for c in chapters if (c["part"] or "").startswith(part) and name in c["name"])
+            # The photo belongs to one recipe of its chapter.
+            at = next((i for i, b in enumerate(chapter["blocks"]) if code == "CK" and b[2].startswith("Eggplants lend a certain")), 1)
+            chapter["blocks"].insert(at, (None, "picture", file, []))
+
+
+def targets(chapters):
+    """Where the lines of the tables of contents lead: {(chapter, block): (chapter, block)}, counted from 0."""
+    bare = lambda s: re.sub(r"^(\d+|chapter\w*?\d+|appendix\d*)(?=\D)", "", plain(s))
+    places, sections, verses, out = collections.defaultdict(list), {}, {}, {}
+    for c, ch in enumerate(chapters):
+        name = ch["name"].split(" · ")[0]
+        for key in {plain(ch["name"]), plain(name), bare(re.sub(r"^\w+ [\d.]+\w*\s*[:—–-]", "", name))}:
+            places[key].append((c, 0))
+        for piece in ch["name"].split(" · ") + [ch["name"].split(": ", 1)[-1]]:  # the first chapter of a section
+            sections.setdefault((ch["part"], bare(piece)), (c, 0))
+        for i, (ref, kind, text, _) in enumerate(ch["blocks"]):
+            if kind in ("heading", "subheading"):
+                places[bare(text.split(NOTE)[0])].append((c, i))
+            if ref:
+                verses.setdefault((ch["part"], ref.split()[-1]), (c, i))
+    for c, ch in enumerate(chapters):
+        line = ""
+        for i, (_, kind, text, _) in enumerate(ch["blocks"]):
+            if kind != "link":
+                continue
+            text = text.split(NOTE)[0]
+            if text.startswith("Translations"):
+                after = chapters[c + 1]["blocks"] if c + 1 < len(chapters) and chapters[c + 1]["name"] == TRANSLATIONS else []
+                found = [(c + 1, j) for j, b in enumerate(after) if b[1] == "subheading" and b[2] == line]
+            else:
+                line = text
+                found = [x for x in places.get(plain(text)) or places.get(bare(text)) or [] if x != (c, 0) and chapters[x[0]]["name"] != TRANSLATIONS]
+                verse = re.match(r"(?:verse|mantra|text|sūtra)?\s*(\d+(?:\.\d+)*)\b", text, re.I)
+                if not found and bare(text):
+                    found = [x for x in [sections.get((ch["part"], bare(text)))] if x and x != (c, 0)]
+                if not found and verse and (ch["part"], verse[1]) in verses:
+                    found = [verses[ch["part"], verse[1]]]
+                found = [x for x in found if chapters[x[0]]["part"] == ch["part"]] or found
+            if found:
+                out[c, i] = min(found, key=lambda x: (x < (c, i), x))
+    return out
+
+
+def moved(old, db):
+    """Where the paragraphs of an older library are now, for the places readers left: each row holds up to the next one."""
+    before = sqlite3.connect(f"file:{old}?mode=ro", uri=True)
+    span = "SELECT min(first), max(last) FROM chapter JOIN book ON book.id=book WHERE code=?"
+    db.execute("CREATE TABLE moved(code TEXT, first INTEGER, shift INTEGER)")  # both count from the start of the book
+    for code, in before.execute("SELECT code FROM book").fetchall():
+        (a, b), (c, d) = before.execute(span, (code,)).fetchone(), db.execute(span, (code,)).fetchone()
+        at = collections.defaultdict(list)
+        for id, text in db.execute("SELECT id, text FROM block WHERE id BETWEEN ? AND ?", (c, d)):
+            at[text].append(id - c)
+        now = shift = 0
+        for id, text in before.execute("SELECT id, text FROM block WHERE id BETWEEN ? AND ?", (a, b)).fetchall():
+            places = at.get(text, ())
+            i = bisect.bisect_left(places, now)
+            if i < len(places) and places[i] - now < 5000:
+                now = places[i] + 1
+                if now - 1 - (id - a) != shift or id == a:
+                    shift = now - 1 - (id - a)
+                    db.execute("INSERT INTO moved VALUES(?,?,?)", (code, id - a, shift))
 
 
 def collection(src, number):
@@ -492,7 +717,8 @@ def collection(src, number):
         marks = [g.start() for g in re.finditer(rb"\\pard \\s1 ", m)] + [len(m)]
         found = [k for k, p in enumerate(marks[:-1]) if flatten(next(paragraphs(m[p:p + 2000]))[1])[0].startswith(number + "  ")]
         assert len(found) == 1, f"collection {number} found {len(found)} times"
-        return m[marks[found[0]]:marks[found[0] + 1]]
+        first = 0 if number == "00" else found[0]  # the title page and the contents come before it
+        return m[marks[first]:marks[found[0] + 1]]
 
 
 def volume(src, i):
@@ -508,7 +734,10 @@ def volume(src, i):
                 out.start_book(next(small))
         elif out.books:
             out.add(style, runs)
+    out.finish()
     assert i < len(BOOKS) or next(small, None) is None, f"found only {len(out.books)} small books"
+    if out.kept:
+        print("two-line headings kept whole:", dict(out.kept))
     return out.books, out.unknown, out.odd
 
 
@@ -548,7 +777,7 @@ def plates(src, folder):
     return {"part": "Pictures", "number": None, "name": "Plates from the 1972 Edition", "blocks": blocks}
 
 
-def main(src, dst, pictures="../pictures/Srimad-Bhagavatam 1972"):
+def main(src, dst, old=None, pictures=pathlib.Path(__file__).parent.parent / "pictures"):
     with multiprocessing.Pool() as pool:
         rest = pool.starmap_async(archive, [(src, n) for n, *_ in ARCHIVE], chunksize=1)
         volumes = pool.starmap(volume, [(src, i) for i in range(len(BOOKS) + 1)], chunksize=1)
@@ -556,17 +785,20 @@ def main(src, dst, pictures="../pictures/Srimad-Bhagavatam 1972"):
         rest = [book for v in rest.get() for book in v[0]]
         texts = [b[2] for _, chapters in books + rest for ch in chapters for b in ch["blocks"]]
         spellings = dict(zip(texts, pool.map(english, texts, chunksize=5000)))
-    gallery = plates(src, pictures)
+    gallery = plates(src, pathlib.Path(pictures) / "Srimad-Bhagavatam 1972")
     if gallery:
-        books[1][1].append(gallery)  # last, so that saved places in the book stay right
+        books[1][1].append(gallery)
+        add_covers(rest, pictures)
     unknown, odd = (sum((v[k] for v in volumes), collections.Counter()) for k in (1, 2))
     db = sqlite3.connect(dst)
     db.executescript("""
+        DROP TABLE IF EXISTS link; DROP TABLE IF EXISTS moved;
         DROP TABLE IF EXISTS book; DROP TABLE IF EXISTS chapter; DROP TABLE IF EXISTS block; DROP TABLE IF EXISTS search;
         CREATE TABLE book(id INTEGER PRIMARY KEY, code TEXT, title TEXT, subtitle TEXT, shelf TEXT);
         CREATE TABLE chapter(id INTEGER PRIMARY KEY, book INTEGER, part TEXT, number INTEGER, name TEXT,
                              first INTEGER, last INTEGER);  -- its range of block ids
         CREATE TABLE block(id INTEGER PRIMARY KEY, ref TEXT, kind TEXT, text TEXT, spans TEXT);
+        CREATE TABLE link(block INTEGER PRIMARY KEY, target INTEGER);  -- lines of the tables of contents
         CREATE VIRTUAL TABLE search USING fts5(text, english, content='', tokenize="unicode61 remove_diacritics 2");
     """)
     row = 0
@@ -574,27 +806,33 @@ def main(src, dst, pictures="../pictures/Srimad-Bhagavatam 1972"):
         db.execute("INSERT INTO book VALUES(?,?,?,?,?)", (b, *book))
         for ch in chapters:
             if ch["name"] == book[1] and ch["number"] is None and len(chapters) > 1:
-                if book in BOOKS or len(ch["blocks"]) < 2:
-                    continue  # lists of links into the old program
-                ch["name"] = ch["blocks"][0][2] if ch["blocks"][0][1] == "heading" else "Front matter"
-            if not ch["blocks"]:
-                continue
-            first = row + 1
-            if ch["blocks"][0][1] != "heading":
+                named = ch["blocks"][0][2] if ch["blocks"] and ch["blocks"][0][1] == "heading" else "Front matter"
+                ch["name"] = "Contents" if any(b[1] == "link" for b in ch["blocks"]) else named
+            if ch["blocks"] and ch["blocks"][0][1] != "heading":
                 ch["blocks"].insert(0, (None, "heading", ch["name"], []))
+        chapters = [ch for ch in chapters if ch["blocks"]]
+        links, starts = targets(chapters), []
+        for ch in chapters:
+            starts.append(row + 1)
+            first = row + 1
             for ref, kind, text, spans in ch["blocks"]:
                 row += 1
                 db.execute("INSERT INTO block VALUES(?,?,?,?,?)",
                            (row, ref, kind, text, " ".join(str(n) for s in spans for n in s)))
                 # The name of a lecture or letter is often all one remembers of it.
-                if kind not in SCRIPTS and kind not in ("number", "picture") and (kind != "heading" or b > len(books)):
+                shown = kind not in SCRIPTS and kind not in ("number", "picture") and (kind != "heading" or b > len(books))
+                if shown and ch["name"] != TRANSLATIONS and not (kind == "label" and plain(text) in NAMED):
                     db.execute("INSERT INTO search(rowid,text,english) VALUES(?,?,?)", (row, text, spellings.get(text) or english(text)))
             db.execute("INSERT INTO chapter(book,part,number,name,first,last) VALUES(?,?,?,?,?,?)",
                        (b, ch["part"], ch["number"], ch["name"], first, row))
+        db.executemany("INSERT INTO link VALUES(?,?)", ((starts[c] + i, starts[x] + y) for (c, i), (x, y) in links.items()))
     db.execute("CREATE INDEX block_ref ON block(ref) WHERE ref IS NOT NULL")
     db.execute("CREATE INDEX block_kind ON block(kind)")
     db.execute("INSERT INTO search(search) VALUES('optimize')")
     index_verses(db)
+    db.execute(f"PRAGMA user_version={EDITION}")
+    if old:
+        moved(old, db)
     db.commit()
     db.execute("VACUUM")
 
@@ -603,6 +841,8 @@ def main(src, dst, pictures="../pictures/Srimad-Bhagavatam 1972"):
             FROM book k JOIN chapter c ON c.book=k.id GROUP BY k.id"""):
         print("%-5s %-50s chapters=%d blocks=%d verses=%d" % r)
     print("kinds:", dict(db.execute("SELECT kind,count(*) FROM block GROUP BY kind")))
+    print("lines of contents:", db.execute("SELECT count(*) FROM block WHERE kind='link'").fetchone()[0],
+          "that lead somewhere:", db.execute("SELECT count(*) FROM link").fetchone()[0])
     print("unmapped styles:", dict(unknown), "\nunusual characters:", dict(odd))
 
 

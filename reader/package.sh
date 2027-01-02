@@ -1,10 +1,10 @@
 #!/bin/bash
-# Build dist/VedaBase-2.dmg (or the number in VERSION) without books.
+# Build dist/VedaBase-2.1.dmg (or the number in VERSION) without books.
 # "package.sh --with-books" puts the library inside the app, as the releases have it. The books are BBT's: share that one
 # only with their permission.
 set -euo pipefail
 cd "$(dirname "$0")"
-export VERSION="${VERSION:-2}"
+export VERSION="${VERSION:-2.1}"
 OUT="../dist/VedaBase-$VERSION.dmg"
 STAGE=build/dmg
 VOLUME="VedaBase"

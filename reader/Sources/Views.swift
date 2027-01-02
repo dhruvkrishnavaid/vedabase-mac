@@ -18,6 +18,7 @@ struct ContentView: View {
             switch model.screen {
             case .library: LibraryView().transition(.opacity)
             case .finder: FindVerseView().transition(.opacity)
+            case .marks: MarksView().transition(.opacity)
             case .page: ReadingView().transition(.opacity)
             }
         }
@@ -124,7 +125,7 @@ struct ResultList: View {
         let kinds: [(String, [Kind])] = [
             ("Translations", [.translation]),
             ("Verses and synonyms", [.verse, .uvaca, .synonyms]),
-            (found[.translation] == nil ? "Text" : "Purports and essays", [.heading, .para, .quote, .ending, .subheading]),
+            (found[.translation] == nil ? "Text" : "Purports and essays", [.heading, .para, .quote, .ending, .subheading, .row, .link, .label]),
         ]
         return kinds.compactMap { title, kinds in
             let lists = kinds.compactMap { found[$0] }  // each in order; "the" finds hundreds of thousands, so sort only what shows
@@ -219,7 +220,7 @@ struct ResultList: View {
 
     /// The text around the first match, with the matches in bold.
     private func snippet(_ text: String, _ words: [String]) -> AttributedString {
-        let flat = text.replacingOccurrences(of: "\n", with: " ")
+        let flat = text.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\t", with: "  ")
         var cut = flat
         if let first = Library.matches(of: words, in: flat).first {
             let back = flat.index(first.lowerBound, offsetBy: -40, limitedBy: flat.startIndex) ?? flat.startIndex
@@ -245,6 +246,7 @@ struct ReadingView: View {
 
     var body: some View {
         PageView(model: model, book: model.book, passages: model.passages, jump: model.jump,
+                 marks: model.chapterMarks, editing: model.editing,
                  style: PageStyle(size: model.textSize, hidden: hidden, highlight: model.highlight))
         .ignoresSafeArea(edges: [.top, .bottom])
         .overlay(alignment: .bottom) { VerseBar().padding(.bottom, 18) }
@@ -262,6 +264,24 @@ struct ReadingView: View {
             ToolbarItem {
                 Button("Back", systemImage: "arrow.uturn.backward") { model.back() }
                     .disabled(model.history.isEmpty).help("Back to where you were")
+            }
+            ToolbarItemGroup {
+                let marked = model.bookmark != nil
+                Button(marked ? "Remove Bookmark" : "Add Bookmark", systemImage: marked ? "bookmark.fill" : "bookmark") { model.toggleBookmark() }
+                    .help(marked ? "Remove the bookmark here (⌘D)" : "Bookmark what you are reading (⌘D)")
+                Menu("Highlight and Notes", systemImage: "highlighter") {
+                    Section(model.selection.isEmpty ? "Select text to highlight it" : "Highlight") {
+                        ForEach(Mark.Colour.allCases) { colour in
+                            Button { model.highlightSelection(colour) } label: {
+                                Label { Text(colour.name) } icon: { Image(nsImage: colour.dot) }
+                            }
+                            .disabled(model.selection.isEmpty)
+                        }
+                    }
+                    Button("Add Note…") { model.addNote() }
+                    Divider()
+                    Button("Bookmarks and Notes") { model.showMarks() }
+                }
             }
             ToolbarItemGroup {
                 Button("Smaller Text", systemImage: "textformat.size.smaller") { model.zoom(-1) }

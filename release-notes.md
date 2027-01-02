@@ -1,9 +1,11 @@
-VedaBase 2 is a new, native Mac app that takes over from the Windows version in Wine. It needs neither Wine nor Rosetta.
+VedaBase 2.1 brings in everything that version 2 had left out of the original, and adds bookmarks, highlights and notes.
 
-- The whole original: the 38 books, the lectures, conversations and letters, Back to Godhead, the Vyāsa-pūjā books, the writings of past ācāryas and more
-- A library with covers, a book switcher, and search in one book or all of them
-- **Find a Verse** (⇧⌘F): find a verse from how it sounds or what it means, even with rough spelling
+- **The rest of the original**: contents pages, chapter translations, tables with real columns, covers and pictures, the disciple database and address book, recording labels, and the front pages
+- **Bookmarks, highlights and notes**, in one list and with export
+- **References open**: click "Bg. 4.34" in a purport to read that verse, and go back with ⌥⌘←
+- **Completed**: books you have finished move out of Continue reading
+- Opening and closing the sidebar no longer stutters
 
-Everything is inside: drag it to Applications and open it. It replaces version 1. Left out are the register of disciples, which holds private people's details, and the lists of links and photos.
+It replaces version 2 and keeps your place in every book. Drag it to Applications and open it. As in the original, the recordings themselves are not included.
 
 For Macs with Apple Silicon (M1 or later) and macOS 15 or later. macOS will warn that it can't verify the app; "How to install" in the download says what to do.

@@ -16,8 +16,11 @@ if [ -f library.db ]; then
   for f in INDEVR20 RMDEVA INBENR11 INBENI11; do cp "../source/Fonts/$f.TTF" "$LIB/$f.ttf"; done
   # Printed covers, named by book code (covers/Bg.jpg). They are BBT's, so they stay out of the repository.
   if [ -d covers ]; then cp -R covers "$LIB/"; fi
-  # The plates of the 1972 Srimad-Bhagavatam, saved by pictures.py.
-  if [ -d "../pictures/Srimad-Bhagavatam 1972" ]; then cp -R "../pictures/Srimad-Bhagavatam 1972" "$LIB/pictures"; fi
+  # The pictures the text shows, out of the folders that pictures.py made.
+  mkdir "$LIB/pictures"
+  sqlite3 -readonly library.db "SELECT DISTINCT text FROM block WHERE kind='picture'" | while IFS= read -r f; do
+    cp ../pictures/*/"$f" "$LIB/pictures/"
+  done
 fi  # otherwise a finished library may be there already, as on GitHub
 if [ -d "$LIB" ] && [ "${1:-}" != --without-books ]; then cp -R "$LIB/" "$APP/Contents/Resources/"; fi
 
@@ -37,7 +40,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>Reader</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>${VERSION:-2}</string>
+  <key>CFBundleShortVersionString</key><string>${VERSION:-2.1}</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

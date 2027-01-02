@@ -19,13 +19,8 @@ struct LibraryView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Find a verse")
-                if !model.recent.isEmpty {
-                    shelf("Continue reading") {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 290, maximum: 440), spacing: 16)], spacing: 16) {
-                            ForEach(model.recent.prefix(3)) { ContinueCard(book: $0) }
-                        }
-                    }
-                }
+                cards("Continue reading", model.recent.filter { !model.isFinished($0) }.prefix(3))
+                cards("Completed", model.recent.filter(model.isFinished)[...])
                 ForEach(shelves, id: \.self) { name in
                     let large = name == shelves.first
                     shelf(name) {
@@ -44,8 +39,21 @@ struct LibraryView: View {
         .navigationSubtitle("\(model.library.books.count) books")
         .toolbar {
             ToolbarItem {
+                Button("Bookmarks and Notes", systemImage: "bookmark") { model.showMarks() }.help("Bookmarks and notes (⇧⌘B)")
+            }
+            ToolbarItem {
                 Button("Search All Books", systemImage: "magnifyingglass") { model.searchFocused = true }
                     .help("Search all books (⌘F)")
+            }
+        }
+    }
+
+    @ViewBuilder private func cards(_ title: String, _ books: ArraySlice<Book>) -> some View {
+        if !books.isEmpty {
+            shelf(title) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 290, maximum: 440), spacing: 16)], spacing: 16) {
+                    ForEach(books) { ContinueCard(book: $0) }
+                }
             }
         }
     }
@@ -101,8 +109,12 @@ struct ContinueCard: View {
                     Text([chapter.shortPart, chapter.number.map { "Chapter \($0)" }].compactMap { $0 }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary)
                     Text(chapter.name).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                    ProgressView(value: min(1, max(0, done))).controlSize(.small).tint(.saffron)
-                        .accessibilityLabel("\(Int(done * 100)) percent read")
+                    if model.isFinished(book) {
+                        Label("Completed", systemImage: "checkmark.circle.fill").font(.callout.weight(.medium)).foregroundStyle(Color.saffron)
+                    } else {
+                        ProgressView(value: min(1, max(0, done))).controlSize(.small).tint(.saffron)
+                            .accessibilityLabel("\(Int(done * 100)) percent read")
+                    }
                 }
             }
             .padding(12)
