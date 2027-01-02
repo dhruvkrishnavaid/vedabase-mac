@@ -274,8 +274,8 @@ struct Cover: View {
     }
 
     private var extent: String {
-        let parts = book.parts.count
-        if parts > 0 { return book.code == "SB" ? "\(parts) cantos" : "\(parts) līlās" }
+        if book.code == "SB" { return "\(book.parts) cantos" }
+        if book.code == "Cc" { return "\(book.parts) līlās" }
         let chapters = book.chapters.filter { $0.number != nil }.count
         return chapters > 1 ? "\(chapters) chapters" : ""
     }

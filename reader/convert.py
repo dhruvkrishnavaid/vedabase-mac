@@ -1,4 +1,4 @@
-"""Convert the books in Folio's RTF export into the reader's SQLite database.
+"""Convert Folio's RTF export into the reader's SQLite database.
 
 Usage: python3 -I reader/convert.py source/export.rtf reader/library.db
 """
@@ -81,7 +81,48 @@ SMALL = [
     ("DS", "Dialectic Spiritualism", "", TEACHINGS),
     ("GG", "Gītār Gān", "", GREAT),
 ]
+# The rest of the VedaBase, one volume for each collection: (number in the export, code, title, subtitle, shelf).
+# Left out: lists of links and pictures, the licence, and the register of disciples, which is private people's details.
+WORDS, EARLY, OTHERS = "Lectures and letters", "More from Śrīla Prabhupāda", "Ācāryas, magazines and devotees"
+ARCHIVE = [
+    ("06", "LEC", "Lectures and Conversations", "1966–1977", WORDS),
+    ("08", "LET", "Letters", "1947–1977", WORDS),
+    ("09", "LSE", "Letters from Secretaries", "And ISKCON officers", WORDS),
+    ("18", "MUS", "Music and Purports", "Songs Śrīla Prabhupāda recorded", WORDS),
+    ("07", "REC", "Recordings by Subject", "And by verse", WORDS),
+    ("17", "CHR", "Chronology", "Where the recordings were made", WORDS),
+    ("11", "EAR", "Early Books and Essays", "Before 1969", EARLY),
+    ("13", "BTP", "Back to Godhead", "1944–1960", EARLY),
+    ("12", "DIA", "Diaries", "", EARLY),
+    ("14", "CMP", "Compilations", "From Śrīla Prabhupāda's words", EARLY),
+    ("33", "P78", "Pre-1978 Editions", "The first printings", EARLY),
+    ("10", "DOC", "Legal Documents", "And other special papers", EARLY),
+    ("16", "ACH", "Writings of Past Ācāryas", "", OTHERS),
+    ("24", "SNG", "Songs, Prayers and Verses", "", OTHERS),
+    ("15", "BTG", "Back to Godhead Magazine", "1966–2025", OTHERS),
+    ("19", "VP", "Śrī Vyāsa-pūjā", "1969–2024", OTHERS),
+    ("22", "BIO", "Biographies", "Śrīla Prabhupāda's life", OTHERS),
+    ("25", "DEV", "Writings by Devotees", "", OTHERS),
+    ("20", "SCI", "Science", "From the Vedic viewpoint", OTHERS),
+    ("29", "ICJ", "ISKCON Communications Journal", "", OTHERS),
+    ("21", "CK", "Cookbooks", "", OTHERS),
+    ("27", "STG", "Study Guides", "", OTHERS),
+    ("23", "HB", "Handbooks", "", OTHERS),
+    ("26", "PAM", "Pamphlets", "", OTHERS),
+    ("28", "EDP", "BBT Editorial Policies", "", OTHERS),
+    ("01", "REV", "Book Reviews", "", OTHERS),
+    ("30", "GLO", "Glossary", "", OTHERS),
+]
+# In the archive nearly every style is body text. Codes and audio links are left out.
+ARCHIVE_SKIP = {1, 134, 236, 655, 984, 1110, 1122, 2015, 1970, 2043}
+ARCHIVE_KINDS = {**{k: v for k, v in KINDS.items() if v != "number"}, **dict.fromkeys(
+    (4, 5, 6, 7, 8, 441, 484, 489, 520, 876, 883, 884, 885, 888, 891, 894, 895, 897, 898, 899, 900, 920, 972, 2014, 359), "subheading"),
+    **dict.fromkeys((1422, 2334, 2340, 2345), "quote"), 2088: "translation"}
+BYLINES = {886, 887, 960, 961}
 TOKEN = re.compile(rb"\\'([0-9a-fA-F]{2})|\\([a-z]+)(-?\d+)? ?|\\([^a-z])|([{}])|([^\\{}\r\n]+)|[\r\n]+")
+
+
+NOTE = "\n\u2217 "  # starts a footnote
 
 
 def repair(script, text, *_):
@@ -97,15 +138,19 @@ def repair(script, text, *_):
 
 
 def paragraphs(data):
-    """Yield (style, [(text, italic, bold, hidden)]); style is a key of SCRIPTS if all of it is in those fonts."""
-    state = dict(b=0, i=0, v=0, f=0, skip=False)
-    stack, runs, style, fonts = [], [], None, set()
+    """Yield (style, [(text, italic, bold, hidden)]); style is a key of SCRIPTS if all of it is in those fonts.
+    Footnotes come at the end of their paragraph, each on a line that starts with NOTE."""
+    state = dict(b=0, i=0, v=0, f=0, skip=False, note=False)
+    stack, runs, notes, style, fonts = [], [], [], None, set()
 
     def put(raw):
         if state["skip"]:
             return
         font = state["f"]
         text = raw.decode("latin-1").translate(TABLES[font])
+        if state["note"]:
+            notes.append((text, bool(state["i"]), bool(state["b"]), False))
+            return
         if text.strip() and not state["v"]:
             fonts.add(font)
         key = (bool(state["i"]), bool(state["b"]), bool(state["v"]))
@@ -132,11 +177,17 @@ def paragraphs(data):
                 put(symbol)
             elif symbol == b"~":
                 put(b"\xa0")
-        elif word == b"par":
+        elif word == b"footnote":
+            state["skip"], state["note"] = False, True
+            notes.append((NOTE, False, False, False))
+        elif state["note"] and word in (b"par", b"pard", b"s"):
+            if word == b"par":
+                put(b"\n")
+        elif word in (b"par", b"row"):
             # Style 9 is transliteration, where a few stray script characters are a slip.
             script = next((k for k, v in SCRIPTS.items() if fonts & v and (style != 9 or fonts <= v)), None)
-            yield (script or style), ([(repair(script, *r), *r[1:]) for r in runs] if script else runs)
-            runs = []
+            yield (script or style), ([(repair(script, *r), *r[1:]) for r in runs] if script else runs) + notes
+            runs, notes = [], []
             fonts.clear()
         elif word == b"pard":
             style = None
@@ -148,7 +199,7 @@ def paragraphs(data):
             state["f"] = int(num or 0)
         elif word == b"line":
             put(b"\n")
-        elif word == b"tab":
+        elif word in (b"tab", b"cell"):
             put(b"\t")
 
 
@@ -165,6 +216,10 @@ def flatten(runs, hidden=False):
     text = text.rstrip()
     end = len(text.encode("utf-16-le")) // 2
     return text, [[a, min(n, end - a), f] for a, n, f in spans if a < end]
+
+
+def without_notes(runs):
+    return runs[:next((i for i, r in enumerate(runs) if r[0].startswith(NOTE)), len(runs))]
 
 
 def fold(s):
@@ -210,8 +265,10 @@ def index_verses(db):
         CREATE VIRTUAL TABLE meaning USING fts5(translation, synonyms, content='', tokenize="porter unicode61 remove_diacritics 2");
         CREATE TABLE word(text TEXT PRIMARY KEY, count INTEGER) WITHOUT ROWID;
     """)
+    last = db.execute("SELECT max(last) FROM chapter JOIN book ON book.id=book WHERE code=?", (SMALL[-1][0],)).fetchone()[0]
     verses, now = [], None  # [first, last, quoted, {kind: text}]
-    for id, ref, kind, text in db.execute("SELECT id, ref, kind, text FROM block ORDER BY id"):
+    for id, ref, kind, text in db.execute("SELECT id, ref, kind, text FROM block WHERE id<=? ORDER BY id", (last,)):
+        text = text.split(NOTE)[0]
         if kind == "quote":
             kind = "verse" if len(STRONG_MARKS.findall(text)) > len(text) / 30 else "translation"
             verses.append([id, id, 1, {kind: text}])
@@ -286,6 +343,8 @@ class Converter:
 
     def add(self, style, runs):
         code, chapters = self.books[-1][0][0], self.books[-1][1]
+        if style in (4, 5, 6, 7, 2354):  # notes on headings are lists of links in the old program
+            runs = without_notes(runs)
         if style in (2354, 7):
             # Grouped texts read "Bg 11.26, Bg 11.27, Bg 11.26–27"; the last part names the group.
             label = flatten(runs, hidden=True)[0].split(",")[-1].strip()
@@ -307,6 +366,8 @@ class Converter:
         if style in SKIP or not text.strip():
             return
         kind = style if style in SCRIPTS else KINDS.get(style, "para")
+        if kind in SCRIPTS and NOTE in text:
+            text, spans = text.split(NOTE)[0], []  # the script fonts can't show it
         if not chapters:
             self.add_chapter(None, self.books[-1][0][1])
         blocks = chapters[-1]["blocks"]
@@ -325,14 +386,119 @@ class Converter:
 KNOWN = set("".join(DIACRITICS.values())) | set("—–‘’“”…•\xa0")
 
 
-def volume(src, i):
-    """Read one top-level collection: 0-2 are the first BOOKS, 3 is the collection of small books."""
-    out = Converter()
+VERSES = re.compile(r"(Text|Mantra|Purport|Synonyms|Translation)\b|.*\d\.\d+(, 19\d\d)?$", re.I)  # too small for a chapter
+TOPS, CHAPTER_LEVELS, LONG = {2, 3, 386, 359}, (1134, 6, 7, 489, 900, 897), 400
+
+
+def plain(s):
+    return "".join(c for c in fold(s).lower() if c.isalnum())
+
+
+def title(s):
+    """"Morning Walk\\n–\\nApril 1, 1975" on one line."""
+    s = re.sub(r"\s*\n\s*([—–-]\s*\n\s*)?", " – ", re.sub(r"^(Letter to: |Back to Godhead Magazine\s+(?=#))", "", s.strip()))
+    s = re.sub(r"\s*–?\s*—?\s*\((?=\d{4}\D)", " (", re.sub(r"([,:;—–]) – ", r"\1 ", s)).replace("_", "–")
+    return " ".join(s.split()).strip(" –—") or s.strip()
+
+
+def letter(s):
+    """"Gargamuni – Tokyo – August 23, 1970", without the rest of the address."""
+    lines = [l.strip() for l in s.split("\n") if l.strip(" —–-")]
+    dates = [l for l in lines[1:] if re.search(r"\d", l) and re.search(r"19[4-7]\d|[-/ ]7\d$", l)]
+    return title("\n".join(dict.fromkeys(lines[:2] + (dates or lines[2:])[-1:])))
+
+
+def split(items, levels=CHAPTER_LEVELS):
+    """Cut the paragraphs of one part into chapters at its highest level of headings, and long chapters again below that."""
+    level = next((i for i, l in enumerate(levels) if sum(i[0] == l and not VERSES.match(i[2]) for i in items) > (l not in (1134, 6, 7))), None)
+    if level is None:
+        return [(None, items)]
+    out = [(None, [])]
+    for item in items:
+        # A heading right after another one, as a temple above its first offering, opens the same chapter.
+        if item[0] == levels[level] and not VERSES.match(item[2]):
+            out.append((letter(item[2]) if item[0] == 1134 else title(item[2]), []))
+        else:
+            out[-1][1].append(item)
+    done = []
+    for name, part in out:
+        pieces = split(part, levels[level + 1:]) if len(part) > LONG else [(None, part)]
+        for sub, piece in pieces:
+            done.append((" · ".join(x for x in (sub, name) if x) or None, piece))
+    return done
+
+
+def archive(src, number):
+    """Read one collection of the archive into a volume. Its headings become parts and chapters."""
+    book = next(b for b in ARCHIVE if b[0] == number)
+    parts, top, year, ref = [(None, [])], None, None, None
+    for style, runs in paragraphs(collection(src, number)):
+        hidden = all(v or not t.strip() for t, _, _, v in runs)
+        runs = [(t, i, b, v and len(t.strip()) != 1) for t, i, b, v in runs]  # the Ś of some titles is hidden by mistake
+        if style in TOPS or style in CHAPTER_LEVELS or style in (4, 920, 1135, 2354):
+            runs = without_notes(runs)
+        text, spans = flatten(runs, hidden=hidden or style in TOPS or style in (2354, 4, 920))
+        if not text.strip() or style in ARCHIVE_SKIP or re.fullmatch(r"\s*Audio\s*|\S+VB25", text):
+            continue
+        if style == 920:
+            year, ref = text.split()[0], None
+            parts.append((year, []))
+        elif style in TOPS or style == 4:
+            if style in TOPS:
+                top = name = re.sub(r"^(19\d\d) – .*", r"\1", title(text))  # lectures: without the year's cities
+            elif year:
+                name = f"{title(text)} {year}"
+            else:
+                name = " · ".join(x for x in (top, title(text)) if x)
+            parts.append((name, []))
+            ref = None
+        elif style == 2354:
+            label = re.sub(r"[-,\s]+19\d\d.*$|:", "", " ".join(text.split(",")[-1 if "19" not in text else 0].split()))
+            ref = label if re.search(r"\d$", label) and len(label) < 24 else None
+        else:
+            if style in (6, 1134, 1135, 489, 441):
+                ref = None
+            if style == 1135:
+                style = 1134
+            kind = style if style in SCRIPTS else ARCHIVE_KINDS.get(style, "para")
+            if kind in SCRIPTS:
+                text, spans = text.split(NOTE)[0], []
+            if style in BYLINES:
+                spans = [[0, len(text.encode("utf-16-le")) // 2, 1]]
+            parts[-1][1].append((style, ref, text, kind, spans))
+    chapters = []
+    for part, items in parts:
+        above = []  # headings with nothing under them
+        for name, items in split(items):
+            blocks = [(ref, kind, text, spans) for _, ref, text, kind, spans in items]
+            if blocks and name:  # the visible twin of a hidden heading
+                a, b = plain(name), plain(blocks[0][2])
+                if blocks[0][1] == "subheading" and b and (b in a or a in b):
+                    blocks.pop(0)
+            if not blocks:
+                above += [name] if name else []
+                continue
+            name = " · ".join(above + [name or part or book[2]]) if len(above) < 3 else name or above[-1]
+            above = []
+            short = name if len(name) < 120 else name[:110].rsplit(" ", 1)[0].rstrip(" ,.–·—") + "…"
+            chapters.append({"part": part, "number": None, "name": short, "blocks": [(None, "heading", name, [])] + blocks})
+    return [(book[1:], chapters)], collections.Counter(), collections.Counter()
+
+
+def collection(src, number):
+    """The bytes of the top-level collection that begins with this number, as "02   Bhagavad-gītā As It Is"."""
     with open(src, "rb") as f:
         m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-        marks = [g.start() for g in re.finditer(rb"\\pard \\s1 ", m)]
-        first = next(k for k, p in enumerate(marks) if b"02." in m[p:p + 900] and b"Bhagavad-g\\'e9t\\'e4 As It Is" in m[p:p + 900])
-        data = m[marks[first + i]:marks[first + i + 1]]
+        marks = [g.start() for g in re.finditer(rb"\\pard \\s1 ", m)] + [len(m)]
+        found = [k for k, p in enumerate(marks[:-1]) if flatten(next(paragraphs(m[p:p + 2000]))[1])[0].startswith(number + "  ")]
+        assert len(found) == 1, f"collection {number} found {len(found)} times"
+        return m[marks[found[0]]:marks[found[0] + 1]]
+
+
+def volume(src, i):
+    """Read one of the collections of books: 0-2 are the first BOOKS, 3 is the collection of small books."""
+    out = Converter()
+    data = collection(src, f"{i + 2:02}")
     if i < len(BOOKS):
         out.start_book(BOOKS[i])
     small = iter(SMALL)
@@ -384,8 +550,12 @@ def plates(src, folder):
 
 def main(src, dst, pictures="../pictures/Srimad-Bhagavatam 1972"):
     with multiprocessing.Pool() as pool:
-        volumes = pool.starmap(volume, [(src, i) for i in range(len(BOOKS) + 1)])
-    books = [book for v in volumes for book in v[0]]
+        rest = pool.starmap_async(archive, [(src, n) for n, *_ in ARCHIVE], chunksize=1)
+        volumes = pool.starmap(volume, [(src, i) for i in range(len(BOOKS) + 1)], chunksize=1)
+        books = [book for v in volumes for book in v[0]]
+        rest = [book for v in rest.get() for book in v[0]]
+        texts = [b[2] for _, chapters in books + rest for ch in chapters for b in ch["blocks"]]
+        spellings = dict(zip(texts, pool.map(english, texts, chunksize=5000)))
     gallery = plates(src, pictures)
     if gallery:
         books[1][1].append(gallery)  # last, so that saved places in the book stay right
@@ -400,7 +570,7 @@ def main(src, dst, pictures="../pictures/Srimad-Bhagavatam 1972"):
         CREATE VIRTUAL TABLE search USING fts5(text, english, content='', tokenize="unicode61 remove_diacritics 2");
     """)
     row = 0
-    for b, (book, chapters) in enumerate(books, 1):
+    for b, (book, chapters) in enumerate(books + rest, 1):
         db.execute("INSERT INTO book VALUES(?,?,?,?,?)", (b, *book))
         for ch in chapters:
             if ch["name"] == book[1] and ch["number"] is None and len(chapters) > 1:
@@ -416,8 +586,9 @@ def main(src, dst, pictures="../pictures/Srimad-Bhagavatam 1972"):
                 row += 1
                 db.execute("INSERT INTO block VALUES(?,?,?,?,?)",
                            (row, ref, kind, text, " ".join(str(n) for s in spans for n in s)))
-                if kind not in SCRIPTS and kind not in ("number", "heading", "picture"):
-                    db.execute("INSERT INTO search(rowid,text,english) VALUES(?,?,?)", (row, text, english(text)))
+                # The name of a lecture or letter is often all one remembers of it.
+                if kind not in SCRIPTS and kind not in ("number", "picture") and (kind != "heading" or b > len(books)):
+                    db.execute("INSERT INTO search(rowid,text,english) VALUES(?,?,?)", (row, text, spellings.get(text) or english(text)))
             db.execute("INSERT INTO chapter(book,part,number,name,first,last) VALUES(?,?,?,?,?,?)",
                        (b, ch["part"], ch["number"], ch["name"], first, row))
     db.execute("CREATE INDEX block_ref ON block(ref) WHERE ref IS NOT NULL")

@@ -136,7 +136,8 @@ final class ReaderModel {
     private static func block(in book: Book, _ places: [String: Place]) -> Int {
         let start = book.blocks.lowerBound
         if let place = places[book.code] { return min(start + place.offset, book.blocks.upperBound) }
-        return (book.chapters.first { $0.number == 1 } ?? book.chapters[0]).blocks.lowerBound
+        // In the archive, what comes before the first year or issue is a list of them.
+        return (book.chapters.first { $0.number == 1 } ?? book.chapters.first { $0.part != nil } ?? book.chapters[0]).blocks.lowerBound
     }
 
     /// Where the book will open.

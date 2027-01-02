@@ -51,7 +51,7 @@ struct FindVerseView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .textBackgroundColor))
         .navigationTitle("Find a Verse")
-        .navigationSubtitle(model.rememberedBooks.isEmpty ? "In all books" : "In \(model.rememberedBooks.count) of \(model.library.books.count) books")
+        .navigationSubtitle(model.rememberedBooks.isEmpty ? "In all books" : "In \(model.rememberedBooks.count) of \(model.library.verseBooks.count) books")
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button("Library", systemImage: "books.vertical") { model.showLibrary() }.help("Library (⌘L)")
@@ -132,7 +132,7 @@ struct BookFilter: View {
     @Environment(ReaderModel.self) private var model
 
     var body: some View {
-        let books = model.library.books
+        let books = model.library.verseBooks
         let chosen = model.rememberedBooks
         Menu {
             Button("All Books") { model.rememberedBooks = [] }

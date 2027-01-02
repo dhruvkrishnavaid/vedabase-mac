@@ -75,8 +75,7 @@ struct WelcomeView: View {
                 .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 400)
             Button("Choose Folder…") { choosing = true }
                 .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction).disabled(copying).padding(.top, 8)
-            Link("How to make a library", destination: URL(string: "https://github.com/dhruvkrishnavaid/vedabase-mac#make-a-library")!)
-                .font(.callout)
+            Text("Don’t have it? Ask whoever gave you VedaBase.").font(.callout).foregroundStyle(.secondary)
             Group {
                 if copying { ProgressView("Copying the books…").controlSize(.small) }
                 if let problem { Text(problem).foregroundStyle(.red).multilineTextAlignment(.center).frame(maxWidth: 400) }

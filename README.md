@@ -1,8 +1,10 @@
 # VedaBase for Mac
 
-A native Mac app for reading the books of Bhaktivedanta VedaBase, for Apple Silicon and macOS 15 or later. Download it from [Releases](https://github.com/dhruvkrishnavaid/vedabase-mac/releases).
+A native Mac app for reading Bhaktivedanta VedaBase, for Apple Silicon and macOS 15 or later. Download it from [Releases](https://github.com/dhruvkrishnavaid/vedabase-mac/releases).
 
-Version 2 takes over from version 1, which ran the Windows VedaBase in Wine. It has the 38 books, but not the lectures, letters and conversations, and it comes without the text: you add your own library.
+Version 2 takes over from version 1, which ran the Windows VedaBase in Wine. It has the 38 books and the rest of the archive: lectures and conversations, letters, Back to Godhead, the Vyāsa-pūjā books, the writings of past ācāryas and more. Left out are the register of disciples, which holds private people's details, and the lists of links and photos.
+
+Releases come without the text: you add your own library.
 
 ## Make a library
 

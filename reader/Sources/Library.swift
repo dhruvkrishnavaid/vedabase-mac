@@ -38,9 +38,31 @@ struct Book: Identifiable, Hashable {
     let id: Int
     let code, title, subtitle, shelf: String
     let chapters: [Chapter]
+    let sections: [Section]  // the chapters by part, in order
+
+    struct Section: Identifiable, Hashable {
+        let id: Int
+        let part: String?
+        var chapters: [Chapter]
+    }
+
+    init(id: Int, code: String, title: String, subtitle: String, shelf: String, chapters: [Chapter]) {
+        (self.id, self.code, self.title, self.subtitle, self.shelf, self.chapters) = (id, code, title, subtitle, shelf, chapters)
+        sections = chapters.reduce(into: []) { out, chapter in
+            if let last = out.last, last.part == chapter.part {
+                out[out.count - 1].chapters.append(chapter)
+            } else {
+                out.append(Section(id: chapter.id, part: chapter.part, chapters: [chapter]))
+            }
+        }
+    }
+
+    // Magazines have thousands of chapters: don't compare them all.
+    static func == (a: Book, b: Book) -> Bool { a.id == b.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
 
     var blocks: ClosedRange<Int> { chapters[0].blocks.lowerBound...chapters[chapters.count - 1].blocks.upperBound }
-    var parts: [String] { chapters.reduce(into: []) { if let p = $1.part, $0.last != p { $0.append(p) } } }
+    var parts: Int { sections.count { $0.part != nil } }
 
     /// "2.13" for "Bg 2.13"; "Ādi 1.1" stays.
     func number(_ ref: String) -> String { ref.hasPrefix(code + " ") ? String(ref.dropFirst(code.count + 1)) : ref }
@@ -65,6 +87,12 @@ final class Library {
     static let shared = Library()
     private var db: OpaquePointer?
     let books: [Book]
+    /// The books whose verses Find a Verse knows.
+    private(set) lazy var verseBooks: [Book] = {
+        var last = 0
+        query("SELECT max(last) FROM verse") { last = $0.int(0) }
+        return books.filter { $0.blocks.lowerBound <= last }
+    }()
 
     private init() {
         guard let file = LibraryFiles.file("library.db"),
@@ -193,7 +221,9 @@ final class Library {
         // A verse: everything before the last number names its chapter.
         let stem = (lila ?? book.code) + " " + path.dropLast().map { "\($0)." }.joined()
         var verse: Place?
-        Self.query(db, "SELECT ref, min(id) FROM block WHERE ref >= ?1 AND ref < ?1 || ':' GROUP BY ref", bind: stem) { row in
+        // The early editions in the archive number their verses the same way.
+        let own = "id BETWEEN \(book.blocks.lowerBound) AND \(book.blocks.upperBound)"
+        Self.query(db, "SELECT ref, min(id) FROM block WHERE ref >= ?1 AND ref < ?1 || ':' AND +\(own) GROUP BY ref", bind: stem) { row in
             let rest = row.string(0).dropFirst(stem.count)
             let range = rest.split { !$0.isNumber }.compactMap { Int($0) }
             // Grouped texts ("1.16-18") match any verse inside.

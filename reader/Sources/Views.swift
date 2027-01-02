@@ -62,15 +62,13 @@ struct ChapterList: View {
         let book = model.book
         List(selection: Binding(get: { model.screen == .page ? model.chapter : nil },
                                 set: { if let c = $0 { model.highlight = []; model.open(c) } })) {
-            if book.parts.isEmpty {
-                Section { rows(book.chapters) }
-            } else {
-                let front = book.chapters.filter { $0.part == nil }
-                if !front.isEmpty { Section { rows(front) } }
-                ForEach(book.parts, id: \.self) { part in
+            ForEach(book.sections) { section in
+                if let part = section.part {
                     Section(part, isExpanded: Binding(get: { open.contains(part) }, set: { open.toggle(part, $0) })) {
-                        rows(book.chapters.filter { $0.part == part })
+                        rows(section.chapters)
                     }
+                } else {
+                    Section { rows(section.chapters) }
                 }
             }
         }
@@ -118,7 +116,7 @@ struct ResultList: View {
         if model.scope == .all {
             return library.books.compactMap { book in
                 guard let found = model.matches.books[book.id] else { return nil }
-                let ids = (found[.translation] ?? []).prefix(3) + found.filter { $0.key != .translation }.values.joined().sorted().prefix(3)
+                let ids = (found[.translation] ?? []).prefix(3) + found.filter { $0.key != .translation }.values.flatMap { $0.prefix(3) }.sorted().prefix(3)
                 return Group(title: book.title, total: model.matches.count(in: book.id), hits: library.hits(ids.prefix(3)), book: book)
             }
         }
@@ -126,11 +124,12 @@ struct ResultList: View {
         let kinds: [(String, [Kind])] = [
             ("Translations", [.translation]),
             ("Verses and synonyms", [.verse, .uvaca, .synonyms]),
-            ("Purports and essays", [.para, .quote, .ending, .subheading]),
+            (found[.translation] == nil ? "Text" : "Purports and essays", [.heading, .para, .quote, .ending, .subheading]),
         ]
         return kinds.compactMap { title, kinds in
-            let ids = kinds.flatMap { found[$0] ?? [] }.sorted()
-            return ids.isEmpty ? nil : Group(title: title, total: ids.count, hits: library.hits(ids.prefix(200)))
+            let lists = kinds.compactMap { found[$0] }  // each in order; "the" finds hundreds of thousands, so sort only what shows
+            let ids = lists.flatMap { $0.prefix(200) }.sorted().prefix(200)
+            return ids.isEmpty ? nil : Group(title: title, total: lists.reduce(0) { $0 + $1.count }, hits: library.hits(ids))
         }
     }
 

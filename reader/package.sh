@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build dist/VedaBase-2.dmg (or the number in VERSION), without books, which is what goes on GitHub.
-# "package.sh --with-books" puts the library inside the app. That one is for your own use: the books are BBT's.
+# "package.sh --with-books" puts the library inside the app. The books are BBT's: share that one only with their permission.
 set -euo pipefail
 cd "$(dirname "$0")"
 export VERSION="${VERSION:-2}"
@@ -16,8 +16,7 @@ if [ "${1:-}" = --with-books ]; then
 else
   bash build.sh --without-books
   LIBRARY="4. The books are not part of this download. When the app asks, choose your
-   \"VedaBase Library\" folder. How to make one:
-   https://github.com/dhruvkrishnavaid/vedabase-mac#make-a-library
+   \"VedaBase Library\" folder. If you don't have it, ask whoever gave you VedaBase.
 "
 fi
 
