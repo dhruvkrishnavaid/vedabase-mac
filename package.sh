@@ -54,6 +54,8 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <!-- The launcher opens no window (Wine does), so keep it out of the Dock to stop the endless bounce. -->
+  <key>LSUIElement</key><true/>
 </dict></plist>
 EOF
 
