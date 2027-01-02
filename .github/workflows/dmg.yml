@@ -1,6 +1,6 @@
 name: Build DMG
 
-# Run by hand for a test build, or push a tag (v2, v3...) to publish both apps as a release.
+# Run by hand for a test build, or push a tag (v2, v2.1...) to publish it as a release.
 on:
   push:
     tags: ['v*']
@@ -9,39 +9,12 @@ on:
 permissions:
   contents: write
 
-env:
-  GH_TOKEN: ${{ github.token }}
-
 jobs:
-  vedabase:
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-
-      # The installed VedaBase and Wine aren't in git; reuse the ones inside the v1 release.
-      - name: Get Wine and VedaBase from the v1 release
-        run: |
-          gh release download v1 --pattern VedaBase.dmg --dir base
-          hdiutil attach -nobrowse -readonly -mountpoint "$PWD/base/mnt" base/VedaBase.dmg
-          R=base/mnt/VedaBase.app/Contents/Resources
-          mkdir -p "build/wine/Wine Devel.app/Contents/Resources"
-          cp -R "$R/wine" "build/wine/Wine Devel.app/Contents/Resources/wine"
-          cp -R "$R/prefix" build/prefix
-          hdiutil detach "$PWD/base/mnt"
-          rm base/VedaBase.dmg
-
-      - run: bash package.sh
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: VedaBase
-          path: dist/VedaBase.dmg
-          compression-level: 0
-
-  reader:
+  dmg:
     runs-on: macos-26
     timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
 
@@ -50,11 +23,12 @@ jobs:
           xcodebuild -version
           if [ "$GITHUB_REF_TYPE" = tag ]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
           bash reader/package.sh
+          mv dist/VedaBase-*.dmg dist/VedaBase.dmg
 
       - name: Check the dmg
         run: |
-          hdiutil attach -nobrowse -readonly -mountpoint "$PWD/mnt" dist/VedaBase-Reader.dmg
-          APP="mnt/VedaBase Reader.app"
+          hdiutil attach -nobrowse -readonly -mountpoint "$PWD/mnt" dist/VedaBase.dmg
+          APP=mnt/VedaBase.app
           codesign --verify --strict "$APP"
           "$APP/Contents/MacOS/Reader" & PID=$!
           sleep 10
@@ -64,18 +38,10 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: VedaBase-Reader
-          path: dist/VedaBase-Reader.dmg
+          name: VedaBase
+          path: dist/VedaBase.dmg
           compression-level: 0
 
-  release:
-    if: github.ref_type == 'tag'
-    needs: [vedabase, reader]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
-        with:
-          path: dist
-          merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" dist/VedaBase.dmg dist/VedaBase-Reader.dmg --title "VedaBase for Mac $GITHUB_REF_NAME" --notes-file release-notes.md --generate-notes
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" dist/VedaBase.dmg --title "VedaBase for Mac $GITHUB_REF_NAME" --notes-file release-notes.md --generate-notes

@@ -1,13 +1,10 @@
 # VedaBase for Mac
 
-Two apps, both in [Releases](https://github.com/dhruvkrishnavaid/vedabase-mac/releases):
+A native Mac app for reading the books of Bhaktivedanta VedaBase, for Apple Silicon and macOS 15 or later. Download it from [Releases](https://github.com/dhruvkrishnavaid/vedabase-mac/releases).
 
-- **VedaBase**: the Windows Bhaktivedanta VedaBase in a `VedaBase.app` with Wine inside.
-- **VedaBase Reader**: a native reader for Apple Silicon Macs with macOS 15 or later. It comes without books and asks for your library.
+Version 2 takes over from version 1, which ran the Windows VedaBase in Wine. It has the 38 books, but not the lectures, letters and conversations, and it comes without the text: you add your own library.
 
-## VedaBase Reader
-
-### Make a library
+## Make a library
 
 The books are the Bhaktivedanta Book Trust's, so they aren't here. You need your own copy of VedaBase 2003, and Xcode.
 
@@ -17,13 +14,15 @@ The books are the Bhaktivedanta Book Trust's, so they aren't here. You need your
 4. Optional: put covers in `reader/covers`, named by book code (`Bg.jpg`).
 5. `bash build.sh`
 
-This makes `reader/build/VedaBase Library`, the folder the app asks for, and `reader/build/VedaBase Reader.app` with the same books already inside.
+This makes `reader/build/VedaBase Library`, the folder the app asks for, and `reader/build/VedaBase.app` with the same books already inside.
 
-### Build the dmg
+## Build the dmg
 
-`bash reader/package.sh` makes `dist/VedaBase-Reader.dmg` without books. Add `--with-books` for a copy of your own with them inside.
+`bash reader/package.sh` makes `dist/VedaBase-2.dmg` without books. Add `--with-books` for a copy of your own with them inside.
 
-## VedaBase with Wine
+Push a tag such as `v2` and `.github/workflows/dmg.yml` builds the dmg without books and publishes it, with the text in `release-notes.md`. Run the workflow by hand to get a test build without publishing.
+
+## Version 1, with Wine
 
 1. Put the Windows installer files in `source/`.
 2. Unpack [Wine for macOS](https://github.com/Gcenx/macOS_Wine_builds) (built with wine-devel 11.23) into `build/wine/`.
@@ -31,7 +30,3 @@ This makes `reader/build/VedaBase Library`, the folder the app asks for, and `re
 4. Run `bash package.sh`. The result is `dist/VedaBase.dmg`.
 
 `launcher.sh` is the app's entry point: on first start it copies the prefix to `~/Library/Application Support/VedaBase`.
-
-## Release with GitHub Actions
-
-Push a tag such as `v2` and `.github/workflows/dmg.yml` builds both dmgs and publishes them, with the text in `release-notes.md`. VedaBase takes Wine and the installed VedaBase from the `v1` release, so keep that release. Run the workflow by hand to get a test build without publishing.

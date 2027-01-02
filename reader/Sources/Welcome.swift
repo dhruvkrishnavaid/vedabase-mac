@@ -5,7 +5,7 @@ import SwiftUI
 /// Where the books are: inside the app, or added by the reader and kept in Application Support.
 /// Either way the folder holds library.db, VedaBase's fonts, and maybe covers/ and pictures/.
 enum LibraryFiles {
-    private static let added = URL.applicationSupportDirectory.appending(path: "VedaBase Reader", directoryHint: .isDirectory)
+    private static let added = URL.applicationSupportDirectory.appending(path: "VedaBase/Library", directoryHint: .isDirectory)
     nonisolated(unsafe) private(set) static var folder = [Bundle.main.resourceURL, added].compactMap { $0 }.first(where: isLibrary)
 
     static func file(_ name: String) -> URL? {
@@ -43,7 +43,7 @@ enum LibraryFiles {
         let files = FileManager.default
         let parent = added.deletingLastPathComponent()
         try files.createDirectory(at: parent, withIntermediateDirectories: true)
-        let copy = parent.appending(path: ".VedaBase Reader \(UUID().uuidString)", directoryHint: .isDirectory)
+        let copy = parent.appending(path: ".Library \(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? files.removeItem(at: copy) }
         try files.createDirectory(at: copy, withIntermediateDirectories: true)
         for item in try files.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)

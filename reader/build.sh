@@ -1,10 +1,10 @@
 #!/bin/bash
-# Build reader/build/VedaBase Reader.app.
+# Build reader/build/VedaBase.app.
 # With library.db here (see convert.py, and pictures.py before it for the plates), the books go inside the app, and also into
 # build/VedaBase Library for the app without them. "build.sh --without-books" makes that app, which asks for the folder.
 set -euo pipefail
 cd "$(dirname "$0")"
-APP="build/VedaBase Reader.app"
+APP="build/VedaBase.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/icon.iconset
 xcrun swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macos15 Sources/*.swift -o "$APP/Contents/MacOS/Reader"
@@ -32,12 +32,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleName</key><string>VedaBase Reader</string>
+  <key>CFBundleName</key><string>VedaBase</string>
   <key>CFBundleIdentifier</key><string>local.vedabase.reader</string>
   <key>CFBundleExecutable</key><string>Reader</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>${VERSION:-2.0}</string>
+  <key>CFBundleShortVersionString</key><string>${VERSION:-2}</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

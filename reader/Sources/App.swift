@@ -19,7 +19,7 @@ struct ReaderApp: App {
     }
 
     var body: some Scene {
-        Window("VedaBase Reader", id: "main") {
+        Window("VedaBase", id: "main") {
             Group {
                 if hasLibrary {
                     ContentView().environment(model)

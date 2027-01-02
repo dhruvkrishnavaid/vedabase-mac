@@ -1,15 +1,16 @@
 #!/bin/bash
-# Build dist/VedaBase-Reader.dmg: the reader without books, which is what goes on GitHub.
+# Build dist/VedaBase-2.dmg (or the number in VERSION), without books, which is what goes on GitHub.
 # "package.sh --with-books" puts the library inside the app. That one is for your own use: the books are BBT's.
 set -euo pipefail
 cd "$(dirname "$0")"
-OUT=../dist/VedaBase-Reader.dmg
+export VERSION="${VERSION:-2}"
+OUT="../dist/VedaBase-$VERSION.dmg"
 STAGE=build/dmg
-VOLUME="VedaBase Reader"
+VOLUME="VedaBase"
 
 if [ "${1:-}" = --with-books ]; then
   [ -f library.db ] || { echo "Run convert.py first to make library.db." >&2; exit 1; }
-  OUT=../dist/VedaBase-Reader-with-books.dmg
+  OUT="../dist/VedaBase-$VERSION-with-books.dmg"
   bash build.sh
   LIBRARY=""
 else
@@ -22,19 +23,19 @@ fi
 
 rm -rf "$STAGE" "$OUT"
 mkdir -p "$STAGE/.background" ../dist
-cp -R "build/VedaBase Reader.app" "$STAGE/"
+cp -R "build/VedaBase.app" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 cp ../assets/background.png "$STAGE/.background/"
 cat > "$STAGE/How to install.txt" <<TXT
 For Macs with Apple Silicon (M1 or later) and macOS 15 or later.
 
-1. Drag VedaBase Reader onto Applications.
-2. Open VedaBase Reader from Applications.
+1. Drag VedaBase onto Applications.
+2. Open VedaBase from Applications.
 3. The first time, macOS will warn that it cannot verify the app. This is expected:
    the warning appears because this app is not registered with Apple. If you got this
    file from someone you trust, it is safe to allow it:
    click "Done", open System Settings > Privacy & Security, scroll down,
-   click "Open Anyway", then open VedaBase Reader again.
+   click "Open Anyway", then open VedaBase again.
 $LIBRARY
 TXT
 
@@ -45,7 +46,7 @@ hdiutil create -volname "$VOLUME" -srcfolder "$STAGE" -fs HFS+ -format UDRW -siz
 hdiutil attach -noautoopen "$RW" >/dev/null
 osascript <<'EOS'
 tell application "Finder"
-  tell disk "VedaBase Reader"
+  tell disk "VedaBase"
     open
     set current view of container window to icon view
     set toolbar visible of container window to false
@@ -57,7 +58,7 @@ tell application "Finder"
     set icon size of opts to 112
     set text size of opts to 13
     set background picture of opts to file ".background:background.png"
-    set position of item "VedaBase Reader.app" of container window to {560, 190}
+    set position of item "VedaBase.app" of container window to {560, 190}
     set position of item "Applications" of container window to {900, 190}
     set position of item "How to install.txt" of container window to {730, 340}
     update without registering applications
