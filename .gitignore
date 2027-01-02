@@ -2,3 +2,6 @@ source/
 build/
 dist/
 .DS_Store
+reader/build/
+reader/*.db
+reader/fonts/

@@ -1,0 +1,332 @@
+"""Convert the books in Folio's RTF export into the reader's SQLite database.
+
+Usage: python3 -I reader/convert.py source/export.rtf reader/library.db
+"""
+import collections, mmap, multiprocessing, re, sqlite3, sys, unicodedata
+
+# The VedaBase fonts put Sanskrit letters on these Latin-1 codes ("Balaram" layout).
+DIACRITICS = dict(zip("äéüåèìëïöòçñùàÿÄÉÜÅÈÌËÏÖÒÇÑÙÀß", "āīūṛṝṅṇñṭḍśṣḥṁḷĀĪŪṚṜṄṆÑṬḌŚṢḤṀḶ"))
+DIACRITICS["û"] = "l\u0310"  # l with candrabindu, as in imāl̐ lokān
+# One book also uses the older "Sanskrit-Times" layout.
+SANSKRIT_TIMES = dict(zip(b"\x80\x81\x83\x85\x88\x89\x8a\x8d\x8f\x90\x98\x99\xae\xb5\xf1", "āḍḥīṁñṇṛśṣṭūŚṬñ"))
+
+# In the script fonts the codes are glyphs, so the app must draw them with the same font. Indevr text stays as it
+# is; the other fonts are moved to private ranges so the app can tell them apart (see scriptRuns in Page.swift).
+INDEVR, RM_DEVANAGARI, BENGALI, BENGALI_NUMERALS = 48, 49, 26, 92
+SCRIPTS = {"devanagari": {INDEVR, RM_DEVANAGARI}, "bengali": {BENGALI, BENGALI_NUMERALS}}
+# Folio's export spells out these codes, which are ligatures in the script fonts.
+SPELLED = [("(r)", 0xAE), ("(c)", 0xA9), ("(tm)", 0x99), ("1/2", 0xBD), ("3/4", 0xBE), ("1/4", 0xBC), ("...", 0x85)]
+
+
+def cp1252(c):
+    return bytes([c]).decode("cp1252", "ignore") or chr(c)
+
+
+PLAIN = {c: cp1252(c) for c in range(128, 256)}
+TABLES = collections.defaultdict(lambda: {c: DIACRITICS.get(t, t) for c, t in PLAIN.items()}, {
+    INDEVR: PLAIN, 18: {**PLAIN, **SANSKRIT_TIMES},
+    BENGALI: {c: chr(0xF000 + c) for c in range(33, 256)},
+    BENGALI_NUMERALS: {c: chr(0xF100 + c) for c in range(33, 256)},
+    RM_DEVANAGARI: {c: chr(0xF200 + c) for c in range(33, 256)},
+})
+
+KINDS = {9: "verse", 1452: "verse", 1356: "verse", 2304: "uvaca", 1962: "synonyms", 2087: "translation", 2045: "translation",
+         1713: "translation", 2348: "quote", 2314: "quote", 1453: "quote", 1357: "quote", 478: "quote", 1420: "quote",
+         2027: "ending", 489: "heading", 2014: "number", 900: "subheading", 938: "subheading", 1957: "subheading",
+         473: "subheading", 474: "subheading", 2047: "subheading"}
+PARAS = {None, 761, 1456, 190, 657, 1475, 1522, 1529, 1568, 1559, 1160, 791, 1000, 1105, 1676, 468, 479, 137, 1060}
+SKIP = {236, 2015, 1970, 2043, 134, 612, 1, 484, 2340, 2362, 386, 462, 463, 2074, 897}
+
+GREAT, TEACHINGS, TALKS = "Scriptures", "Studies and teachings", "Talks and short books"
+# (code, title, subtitle, shelf); the small books follow the order of the export.
+BOOKS = [
+    ("Bg", "Bhagavad-gītā As It Is", "The song of God", GREAT),
+    ("SB", "Śrīmad-Bhāgavatam", "The Bhāgavata Purāṇa", GREAT),
+    ("Cc", "Śrī Caitanya-caritāmṛta", "The life of Lord Caitanya", GREAT),
+]
+SMALL = [
+    ("TLC", "Teachings of Lord Caitanya", "", TEACHINGS),
+    ("NoD", "The Nectar of Devotion", "Bhakti-rasāmṛta-sindhu", TEACHINGS),
+    ("NoI", "The Nectar of Instruction", "Śrī Upadeśāmṛta", GREAT),
+    ("EJ", "Easy Journey to Other Planets", "", TALKS),
+    ("CAT", "Civilization and Transcendence", "", TALKS),
+    ("TYS", "Kṛṣṇa Consciousness", "The Topmost Yoga System", TALKS),
+    ("KB", "Kṛṣṇa", "The Supreme Personality of Godhead", GREAT),
+    ("PQPA", "Perfect Questions, Perfect Answers", "", TALKS),
+    ("TLK", "Teachings of Lord Kapila", "The Son of Devahūti", TEACHINGS),
+    ("TQK", "Teachings of Queen Kuntī", "", TEACHINGS),
+    ("KRP", "Kṛṣṇa, the Reservoir of Pleasure", "", TALKS),
+    ("SSR", "The Science of Self-Realization", "", TEACHINGS),
+    ("PoP", "The Path of Perfection", "", TEACHINGS),
+    ("LCFL", "Life Comes from Life", "", TALKS),
+    ("PoY", "The Perfection of Yoga", "", TALKS),
+    ("BBD", "Beyond Birth and Death", "", TALKS),
+    ("OWK", "On the Way to Kṛṣṇa", "", TALKS),
+    ("RTW", "Renunciation Through Wisdom", "", TEACHINGS),
+    ("RV", "Rāja-vidyā", "The King of Knowledge", TALKS),
+    ("EK", "Elevation to Kṛṣṇa Consciousness", "", TALKS),
+    ("MG", "Kṛṣṇa Consciousness, the Matchless Gift", "", TALKS),
+    ("MoG", "Message of Godhead", "", TALKS),
+    ("LoB", "Light of the Bhāgavata", "", TEACHINGS),
+    ("Iso", "Śrī Īśopaniṣad", "", GREAT),
+    ("JSD", "The Journey of Self-Discovery", "", TEACHINGS),
+    ("LON", "The Laws of Nature", "An Infallible Justice", TALKS),
+    ("TTP", "Transcendental Teachings of Prahlāda Mahārāja", "", TALKS),
+    ("SC", "A Second Chance", "The Story of a Near-Death Experience", TEACHINGS),
+    ("MM", "Mukunda-mālā-stotra", "", GREAT),
+    ("NBS", "Nārada-bhakti-sūtra", "", GREAT),
+    ("DWT", "Dharma", "The Way of Transcendence", TALKS),
+    ("TQE", "The Quest for Enlightenment", "", TEACHINGS),
+    ("BID", "Beyond Illusion and Doubt", "", TEACHINGS),
+    ("DS", "Dialectic Spiritualism", "", TEACHINGS),
+    ("GG", "Gītār Gān", "", GREAT),
+]
+TOKEN = re.compile(rb"\\'([0-9a-fA-F]{2})|\\([a-z]+)(-?\d+)? ?|\\([^a-z])|([{}])|([^\\{}\r\n]+)|[\r\n]+")
+
+
+def repair(script, text, *_):
+    for spelled, code in SPELLED:
+        if script == "bengali":
+            text = text.replace("".join(chr(0xF000 + ord(c)) for c in spelled), chr(0xF000 + code))
+        else:
+            text = text.replace(spelled, PLAIN[code])
+    if script == "bengali":
+        # The danda ending a line lost its font switch: alone, this code is never a letter.
+        text = re.sub(r"(?<=\s)\uf0f9(?=\s|$)", "\uf1f9", text)
+    return text
+
+
+def paragraphs(data):
+    """Yield (style, [(text, italic, bold, hidden)]); style is a key of SCRIPTS if all of it is in those fonts."""
+    state = dict(b=0, i=0, v=0, f=0, skip=False)
+    stack, runs, style, fonts = [], [], None, set()
+
+    def put(raw):
+        if state["skip"]:
+            return
+        font = state["f"]
+        text = raw.decode("latin-1").translate(TABLES[font])
+        if text.strip() and not state["v"]:
+            fonts.add(font)
+        key = (bool(state["i"]), bool(state["b"]), bool(state["v"]))
+        if runs and runs[-1][1:] == key:
+            runs[-1] = (runs[-1][0] + text, *key)
+        else:
+            runs.append((text, *key))
+
+    for t in TOKEN.finditer(data):
+        code, word, num, symbol, brace, text = t.groups()
+        if code:
+            put(bytes.fromhex(code.decode()))
+        elif text:
+            put(text)
+        elif brace == b"{":
+            stack.append(dict(state))
+        elif brace == b"}":
+            if stack:
+                state = stack.pop()
+        elif symbol:
+            if symbol == b"*":
+                state["skip"] = True
+            elif symbol in b"\\{}":
+                put(symbol)
+            elif symbol == b"~":
+                put(b"\xa0")
+        elif word == b"par":
+            # Style 9 is transliteration, where a few stray script characters are a slip.
+            script = next((k for k, v in SCRIPTS.items() if fonts & v and (style != 9 or fonts <= v)), None)
+            yield (script or style), ([(repair(script, *r), *r[1:]) for r in runs] if script else runs)
+            runs = []
+            fonts.clear()
+        elif word == b"pard":
+            style = None
+        elif word == b"s":
+            style = int(num or 0)
+        elif word in (b"b", b"i", b"v"):
+            state[word.decode()] = 0 if num == b"0" else 1
+        elif word == b"f":
+            state["f"] = int(num or 0)
+        elif word == b"line":
+            put(b"\n")
+        elif word == b"tab":
+            put(b"\t")
+
+
+def flatten(runs, hidden=False):
+    """Return (plain text, [[start, length, flags]]) with UTF-16 offsets; flags: 1 italic, 2 bold."""
+    text, spans, pos = "", [], 0
+    for t, i, b, v in runs:
+        if v and not hidden:
+            continue
+        n = len(t.encode("utf-16-le")) // 2
+        if i or b:
+            spans.append([pos, n, int(i) | int(b) << 1])
+        text, pos = text + t, pos + n
+    text = text.rstrip()
+    end = len(text.encode("utf-16-le")) // 2
+    return text, [[a, min(n, end - a), f] for a, n, f in spans if a < end]
+
+
+def fold(s):
+    return "".join(c for c in unicodedata.normalize("NFD", s) if not unicodedata.combining(c))
+
+
+def english(s):
+    """Common English spellings of words with diacritics, so 'krishna' finds Kṛṣṇa."""
+    out = set()
+    for w in re.findall(r"\w+", s):
+        if not w.isascii():
+            x = w.lower()
+            for a, b in (("ṛ", "ri"), ("ś", "sh"), ("ṣ", "sh")):
+                x = x.replace(a, b)
+            x = fold(x)
+            out.update({x, re.sub(r"c(?!h)", "ch", x)})
+    return " ".join(sorted(out))
+
+
+class Converter:
+    """Collects books, chapters and blocks from the paragraphs of the export."""
+
+    def __init__(self):
+        self.books = []  # [(code, title, subtitle, shelf), [chapter]]
+        self.unknown, self.odd = collections.Counter(), collections.Counter()
+        self.part = self.verse = None
+
+    def start_book(self, book):
+        self.books.append((book, []))
+        self.part = self.verse = None
+
+    def start_chapter(self, title):
+        (code, book_title, *_), chapters = self.books[-1]
+        title = re.sub(rf"^{code}\b:?\s*", "", " ".join(title.split()), flags=re.I).rstrip("—").strip()
+        if code == "LoB" and title.startswith("verse "):  # each verse is its own chapter there; join them
+            if not chapters or chapters[-1]["name"] != "Verses":
+                self.add_chapter(None, "Verses")
+            self.verse = "LoB " + title.split()[1]
+            return
+        part = re.match(r"(Ādi|Madhya|Antya) (?=\d)", title)
+        if part:
+            self.part = part[1] + "-līlā"
+        m = re.match(r"(?:\w+ )?(?:Chapter )?(?:\d+\.)?(\d+)\s*(?::|—|$)\s*(.*)", title)
+        number, name = (int(m[1]), m[2] or f"Chapter {m[1]}") if m else (None, re.sub(r"^\d+ ", "", title))
+        last = chapters[-1] if chapters else None
+        if not last or (last["part"], last["number"], last["name"]) != (self.part, number, name):
+            self.add_chapter(number, name)
+
+    def add_chapter(self, number, name):
+        self.books[-1][1].append({"part": self.part, "number": number, "name": name, "blocks": []})
+        self.verse = None
+
+    def add(self, style, runs):
+        code, chapters = self.books[-1][0][0], self.books[-1][1]
+        if style in (2354, 7):
+            # Grouped texts read "Bg 11.26, Bg 11.27, Bg 11.26–27"; the last part names the group.
+            label = flatten(runs, hidden=True)[0].split(",")[-1].strip()
+            if re.search(r"\d$", label) and re.match(r"[^\d]{1,14}[\d.]+(\D\d+)?$", label):
+                self.verse = re.sub(r":|\b(verse|mantra|Vs|Text)\b ?", "", label).replace("  ", " ")
+                return
+            if not label:
+                return
+            self.verse, style = None, 900
+        if style == 4:
+            self.part = flatten(runs, hidden=True)[0].strip().replace("—", ": ")
+            return
+        if style in (5, 6):
+            title = flatten(runs, hidden=True)[0].strip()
+            if title:
+                self.start_chapter(title)
+            return
+        text, spans = flatten(runs)
+        if style in SKIP or not text.strip():
+            return
+        kind = style if style in SCRIPTS else KINDS.get(style, "para")
+        if not chapters:
+            self.add_chapter(None, self.books[-1][0][1])
+        blocks = chapters[-1]["blocks"]
+        if kind == "heading":
+            if blocks:
+                kind = "para"  # some books set body text in the heading style
+            else:  # "- Chapter 1 -\nTitle": the app shows the number itself
+                text, spans = re.sub(r"^\d+\. ", "", " ".join(text.split("\n", 1)[-1].split())), []
+        if style not in KINDS and style not in PARAS and style not in SCRIPTS:
+            self.unknown[style] += 1
+        if kind not in SCRIPTS:
+            self.odd.update(c for c in text if ord(c) > 126 and c not in KNOWN)
+        blocks.append((self.verse, kind, text, spans))
+
+
+KNOWN = set("".join(DIACRITICS.values())) | set("—–‘’“”…•\xa0")
+
+
+def volume(src, i):
+    """Read one top-level collection: 0-2 are the first BOOKS, 3 is the collection of small books."""
+    out = Converter()
+    with open(src, "rb") as f:
+        m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        marks = [g.start() for g in re.finditer(rb"\\pard \\s1 ", m)]
+        first = next(k for k, p in enumerate(marks) if b"02." in m[p:p + 900] and b"Bhagavad-g\\'e9t\\'e4 As It Is" in m[p:p + 900])
+        data = m[marks[first + i]:marks[first + i + 1]]
+    if i < len(BOOKS):
+        out.start_book(BOOKS[i])
+    small = iter(SMALL)
+    for style, runs in paragraphs(data):
+        if style == 386 and i == len(BOOKS):  # a book title
+            if flatten(runs, hidden=True)[0].strip():
+                out.start_book(next(small))
+        elif out.books:
+            out.add(style, runs)
+    assert i < len(BOOKS) or next(small, None) is None, f"found only {len(out.books)} small books"
+    return out.books, out.unknown, out.odd
+
+
+def main(src, dst):
+    with multiprocessing.Pool() as pool:
+        volumes = pool.starmap(volume, [(src, i) for i in range(len(BOOKS) + 1)])
+    books = [book for v in volumes for book in v[0]]
+    unknown, odd = (sum((v[k] for v in volumes), collections.Counter()) for k in (1, 2))
+    db = sqlite3.connect(dst)
+    db.executescript("""
+        DROP TABLE IF EXISTS book; DROP TABLE IF EXISTS chapter; DROP TABLE IF EXISTS block; DROP TABLE IF EXISTS search;
+        CREATE TABLE book(id INTEGER PRIMARY KEY, code TEXT, title TEXT, subtitle TEXT, shelf TEXT);
+        CREATE TABLE chapter(id INTEGER PRIMARY KEY, book INTEGER, part TEXT, number INTEGER, name TEXT,
+                             first INTEGER, last INTEGER);  -- its range of block ids
+        CREATE TABLE block(id INTEGER PRIMARY KEY, ref TEXT, kind TEXT, text TEXT, spans TEXT);
+        CREATE VIRTUAL TABLE search USING fts5(text, english, content='', tokenize="unicode61 remove_diacritics 2");
+    """)
+    row = 0
+    for b, (book, chapters) in enumerate(books, 1):
+        db.execute("INSERT INTO book VALUES(?,?,?,?,?)", (b, *book))
+        for ch in chapters:
+            if ch["name"] == book[1] and ch["number"] is None and len(chapters) > 1:
+                if book in BOOKS or len(ch["blocks"]) < 2:
+                    continue  # lists of links into the old program
+                ch["name"] = ch["blocks"][0][2] if ch["blocks"][0][1] == "heading" else "Front matter"
+            if not ch["blocks"]:
+                continue
+            first = row + 1
+            if ch["blocks"][0][1] != "heading":
+                ch["blocks"].insert(0, (None, "heading", ch["name"], []))
+            for ref, kind, text, spans in ch["blocks"]:
+                row += 1
+                db.execute("INSERT INTO block VALUES(?,?,?,?,?)",
+                           (row, ref, kind, text, " ".join(str(n) for s in spans for n in s)))
+                if kind not in SCRIPTS and kind not in ("number", "heading"):
+                    db.execute("INSERT INTO search(rowid,text,english) VALUES(?,?,?)", (row, text, english(text)))
+            db.execute("INSERT INTO chapter(book,part,number,name,first,last) VALUES(?,?,?,?,?,?)",
+                       (b, ch["part"], ch["number"], ch["name"], first, row))
+    db.execute("CREATE INDEX block_ref ON block(ref) WHERE ref IS NOT NULL")
+    db.execute("CREATE INDEX block_kind ON block(kind)")
+    db.execute("INSERT INTO search(search) VALUES('optimize')")
+    db.commit()
+    db.execute("VACUUM")
+
+    for r in db.execute("""SELECT k.code, k.title, count(*), sum(last-first+1),
+            (SELECT count(DISTINCT ref) FROM block WHERE id BETWEEN min(c.first) AND max(c.last))
+            FROM book k JOIN chapter c ON c.book=k.id GROUP BY k.id"""):
+        print("%-5s %-50s chapters=%d blocks=%d verses=%d" % r)
+    print("kinds:", dict(db.execute("SELECT kind,count(*) FROM block GROUP BY kind")))
+    print("unmapped styles:", dict(unknown), "\nunusual characters:", dict(odd))
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

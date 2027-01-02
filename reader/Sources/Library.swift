@@ -1,0 +1,251 @@
+import Foundation
+import SQLite3
+
+enum Kind: String, CaseIterable {
+    case heading, subheading, number, devanagari, bengali, uvaca, verse, synonyms, translation, para, quote, ending
+}
+
+struct Span { let start, length, flags: Int }  // UTF-16 offsets; flags: 1 italic, 2 bold
+
+struct Block: Identifiable {
+    let id: Int
+    let ref: String?
+    let kind: Kind
+    let text: String
+    let spans: [Span]
+}
+
+/// One verse with everything under it, or a single paragraph outside the verses.
+struct Passage: Identifiable {
+    let id: Int  // id of its first block
+    let ref: String?
+    var blocks: [Block]
+}
+
+struct Chapter: Identifiable, Hashable {
+    let id: Int
+    let book: Int
+    let part: String?  // "Canto 1: Creation"
+    let number: Int?
+    let name: String
+    let blocks: ClosedRange<Int>
+
+    /// "Canto 1" for "Canto 1: Creation"
+    var shortPart: String? { part?.split(separator: ":").first.map(String.init) }
+}
+
+struct Book: Identifiable, Hashable {
+    let id: Int
+    let code, title, subtitle, shelf: String
+    let chapters: [Chapter]
+
+    var blocks: ClosedRange<Int> { chapters[0].blocks.lowerBound...chapters[chapters.count - 1].blocks.upperBound }
+    var parts: [String] { chapters.reduce(into: []) { if let p = $1.part, $0.last != p { $0.append(p) } } }
+
+    /// "2.13" for "Bg 2.13"; "Ādi 1.1" stays.
+    func number(_ ref: String) -> String { ref.hasPrefix(code + " ") ? String(ref.dropFirst(code.count + 1)) : ref }
+
+    func chapter(at block: Int) -> Chapter { chapters.last { $0.blocks.lowerBound <= block } ?? chapters[0] }
+}
+
+struct Hit: Identifiable {
+    let id: Int
+    let ref: String?
+    let text: String
+}
+
+/// Ids of the passages matching a search, by book and kind. Texts are read only for what is on screen.
+struct Matches {
+    var books: [Int: [Kind: [Int]]] = [:]
+    func count(in book: Int) -> Int { books[book]?.values.reduce(0) { $0 + $1.count } ?? 0 }
+    var total: Int { books.keys.reduce(0) { $0 + count(in: $1) } }
+}
+
+final class Library {
+    static let shared = Library()
+    private var db: OpaquePointer?
+    let books: [Book]
+
+    private init() {
+        guard let path = Bundle.main.path(forResource: "library", ofType: "db"),
+              sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+            fatalError("library.db is missing from the app")
+        }
+        var chapters: [Int: [Chapter]] = [:]
+        Self.query(db, "SELECT id, book, part, number, name, first, last FROM chapter ORDER BY id") { row in
+            chapters[row.int(1), default: []].append(Chapter(
+                id: row.int(0), book: row.int(1), part: row.optional(2), number: row.optional(3).flatMap { Int($0) },
+                name: row.string(4), blocks: row.int(5)...row.int(6)))
+        }
+        var list: [Book] = []
+        Self.query(db, "SELECT id, code, title, subtitle, shelf FROM book ORDER BY id") { row in
+            guard let own = chapters[row.int(0)] else { return }
+            list.append(Book(id: row.int(0), code: row.string(1), title: row.string(2), subtitle: row.string(3),
+                             shelf: row.string(4), chapters: own))
+        }
+        books = list
+    }
+
+    func book(_ id: Int) -> Book { books.first { $0.id == id } ?? books[0] }
+
+    func passages(in chapter: Chapter) -> [Passage] {
+        var out: [Passage] = []
+        let range = chapter.blocks
+        Self.query(db, "SELECT id, ref, kind, text, spans FROM block WHERE id BETWEEN \(range.lowerBound) AND \(range.upperBound)") { row in
+            let n = row.string(4).split(separator: " ").compactMap { Int($0) }
+            let spans = stride(from: 0, to: n.count - 2, by: 3).map { Span(start: n[$0], length: n[$0 + 1], flags: n[$0 + 2]) }
+            let block = Block(id: row.int(0), ref: row.optional(1), kind: Kind(rawValue: row.string(2)) ?? .para,
+                              text: row.string(3), spans: spans)
+            if let ref = block.ref, out.last?.ref == ref {
+                out[out.count - 1].blocks.append(block)
+            } else {
+                out.append(Passage(id: block.id, ref: block.ref, blocks: [block]))
+            }
+        }
+        return out
+    }
+
+    // MARK: Search
+
+    /// The kind of every block, by id.
+    private lazy var kinds: [Kind] = {
+        var out = [Kind](repeating: .para, count: (books.last?.blocks.upperBound ?? 0) + 1)
+        for kind in Kind.allCases {
+            Self.query(db, "SELECT id FROM block WHERE kind = ?", bind: kind.rawValue) { out[$0.int(0)] = kind }
+        }
+        return out
+    }()
+
+    /// Words match in any order; the last one may be unfinished.
+    func search(_ text: String) -> Matches {
+        let words = Self.words(text)
+        var out = Matches()
+        guard words.joined().count > 1 else { return out }
+        let match = words.enumerated()
+            .map { "\"\($1)\"" + ($0 == words.count - 1 ? "*" : "") }.joined(separator: " AND ")
+        var i = 0
+        var found: [Kind: [Int]] = [:]
+        Self.query(db, "SELECT rowid FROM search WHERE search MATCH ? ORDER BY rowid", bind: match) { row in
+            let id = row.int(0)
+            while id > books[i].blocks.upperBound {
+                if !found.isEmpty { out.books[books[i].id] = found; found = [:] }
+                i += 1
+            }
+            found[kinds[id], default: []].append(id)
+        }
+        if !found.isEmpty { out.books[books[i].id] = found }
+        return out
+    }
+
+    func hits(_ ids: some Collection<Int>) -> [Hit] {
+        var out: [Int: Hit] = [:]
+        Self.query(db, "SELECT id, ref, text FROM block WHERE id IN (\(ids.map(String.init).joined(separator: ",")))") { row in
+            out[row.int(0)] = Hit(id: row.int(0), ref: row.optional(1), text: row.string(2))
+        }
+        return ids.compactMap { out[$0] }
+    }
+
+    // MARK: References
+
+    struct Place {
+        let book: Book
+        let block: Int
+        let label: String
+    }
+
+    /// Finds a typed reference: "2.13", "sb 1.2.6", "cc madhya 8.128", or a chapter such as "nod 4" or "sb 3.25".
+    /// Without a book name it means the current chapter's book.
+    func locate(_ text: String, from current: Chapter) -> Place? {
+        let typed = Self.fold(text).replacingOccurrences(of: ":", with: " ")
+        guard let digit = typed.firstIndex(where: \.isNumber) else { return nil }
+        let numbers = typed[digit...].split(separator: ".", omittingEmptySubsequences: false).map { Int($0.trimmingCharacters(in: .whitespaces)) }
+        let path = numbers.compactMap { $0 }
+        guard path.count == numbers.count, path.count <= 3 else { return nil }
+
+        var book = book(current.book)
+        var lila: String?
+        for word in typed[..<digit].split(whereSeparator: { !$0.isLetter }) {
+            if let part = ["Ādi", "Madhya", "Antya"].first(where: { Self.fold($0) == word }) {
+                lila = part
+                book = books.first { $0.code == "Cc" } ?? book
+            } else if let named = books.first(where: { Self.fold($0.code) == word }) {
+                book = named
+            } else if word == "gita" {
+                book = books[0]
+            } else {
+                return nil
+            }
+        }
+        if book.code == "Cc" {
+            lila = lila ?? (current.book == book.id ? current.part?.split(separator: "-").first.map(String.init) : nil) ?? "Ādi"
+        }
+
+        // A verse: everything before the last number names its chapter.
+        let stem = (lila ?? book.code) + " " + path.dropLast().map { "\($0)." }.joined()
+        var verse: Place?
+        Self.query(db, "SELECT ref, min(id) FROM block WHERE ref >= ?1 AND ref < ?1 || ':' GROUP BY ref", bind: stem) { row in
+            let rest = row.string(0).dropFirst(stem.count)
+            let range = rest.split { !$0.isNumber }.compactMap { Int($0) }
+            // Grouped texts ("1.16-18") match any verse inside.
+            if !rest.contains("."), let lo = range.first, let hi = range.last, lo <= path.last!, path.last! <= hi {
+                verse = Place(book: book, block: row.int(1), label: "\(book.title) \(book.number(row.string(0)))")
+            }
+        }
+        if let verse { return verse }
+
+        let part = path.count == 2 ? "Canto \(path[0])" : lila.map { $0 + "-līlā" }
+        guard path.count == 1 || (path.count == 2 && book.code == "SB"),
+              let chapter = book.chapters.first(where: { $0.number == path.last && (part == nil || $0.shortPart == part) })
+        else { return nil }
+        let name = [chapter.shortPart, "Chapter \(path.last!)"].compactMap { $0 }.joined(separator: ", ")
+        return Place(book: book, block: chapter.blocks.lowerBound, label: "\(book.title), \(name)")
+    }
+
+    // MARK: Matching
+
+    static func words(_ text: String) -> [String] {
+        fold(text).split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+
+    static func fold(_ s: String) -> String {
+        s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+    }
+
+    /// Ranges of the words in `text` that the query matched, including English spellings (krishna = Kṛṣṇa).
+    static func matches(of query: [String], in text: String) -> [Range<String.Index>] {
+        guard !query.isEmpty else { return [] }
+        var out: [Range<String.Index>] = []
+        text.enumerateSubstrings(in: text.startIndex..., options: .byWords) { word, range, _, _ in
+            guard let word else { return }
+            let lower = word.lowercased()
+            let plain = fold(lower)
+            var english = lower
+            for (a, b) in [("ṛ", "ri"), ("ś", "sh"), ("ṣ", "sh")] { english = english.replacingOccurrences(of: a, with: b) }
+            english = fold(english)
+            for (i, q) in query.enumerated() {
+                let hit = i == query.count - 1 ? plain.hasPrefix(q) || english.hasPrefix(q) : plain == q || english == q
+                if hit { out.append(range); break }
+            }
+        }
+        return out
+    }
+
+    // MARK: SQLite
+
+    struct Row {
+        let stmt: OpaquePointer?
+        func int(_ i: Int32) -> Int { Int(sqlite3_column_int64(stmt, i)) }
+        func optional(_ i: Int32) -> String? { sqlite3_column_text(stmt, i).map { String(cString: $0) } }
+        func string(_ i: Int32) -> String { optional(i) ?? "" }
+    }
+
+    private static func query(_ db: OpaquePointer?, _ sql: String, bind: String? = nil, each: (Row) -> Void) {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            return assertionFailure(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        if let bind { sqlite3_bind_text(stmt, 1, bind, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) }
+        while sqlite3_step(stmt) == SQLITE_ROW { each(Row(stmt: stmt)) }
+    }
+}
