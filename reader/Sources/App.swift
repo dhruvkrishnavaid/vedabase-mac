@@ -29,6 +29,7 @@ struct ReaderApp: App {
         .commands {
             CommandGroup(after: .textEditing) {
                 Button("Find") { model.searchFocused = true }.keyboardShortcut("f")
+                Button("Find a Verse…") { model.showFinder() }.keyboardShortcut("f", modifiers: [.command, .shift])
             }
             CommandMenu("Go") {
                 Button("Library") { model.showLibrary() }.keyboardShortcut("l")
@@ -59,6 +60,8 @@ final class ReaderModel {
     static let shared = ReaderModel()
 
     enum Scope: Hashable { case book, all }
+    enum Screen { case page, library, finder }
+    enum Stop { case block(Int), finder }  // somewhere to go back to
 
     let library = Library.shared
     private(set) var book: Book
@@ -66,8 +69,8 @@ final class ReaderModel {
     private(set) var passages: [Passage] = []
     private(set) var position = 0  // block at the top of the page
     private(set) var jump = Jump(block: 0)
-    private(set) var history: [Int] = []  // blocks to go back to
-    private(set) var inLibrary: Bool
+    private(set) var history: [Stop] = []
+    private(set) var screen: Screen
     private(set) var places: [String: Place]
 
     var query = ""
@@ -77,6 +80,15 @@ final class ReaderModel {
     var searchFocused = false
     var switching = false  // the book switcher is open
     var sidebar = NavigationSplitViewVisibility.all
+
+    // Find a Verse
+    @ObservationIgnored private(set) lazy var finder = Finder(library)
+    var remembered = ""
+    var rememberedBy = Remembered.anything
+    var rememberedBooks: Set<Int> = []  // empty: all
+    private(set) var found: [Found] = []
+    private(set) var searched = ""  // what `found` answers
+
     var textSize: Double { didSet { UserDefaults.standard.set(textSize, forKey: "textSize") } }
 
     /// Where a book was left. Blocks count from the start of the book, so rebuilding the library keeps places.
@@ -95,7 +107,8 @@ final class ReaderModel {
         let block = Self.block(in: book, places)
         self.book = book
         chapter = book.chapter(at: block)
-        inLibrary = last == nil || saved.bool(forKey: "inLibrary")
+        let inLibrary = last == nil || saved.bool(forKey: "inLibrary")
+        screen = inLibrary ? .library : .page
         position = block
         jump = Jump(block: block)
         passages = library.passages(in: chapter)
@@ -127,15 +140,21 @@ final class ReaderModel {
 
     /// Jump anywhere, remembering where we were.
     func visit(_ block: Int, in target: Book? = nil) {
-        if !inLibrary, block != position {
-            history.append(position)
-            if history.count > 50 { history.removeFirst() }
+        if screen == .finder {
+            history.append(.finder)
+        } else if screen == .page, block != position {
+            history.append(.block(position))
         }
+        if history.count > 50 { history.removeFirst() }
         show(block, in: target)
     }
 
     func back() {
-        if let block = history.popLast() { show(block) }
+        switch history.popLast() {
+        case .block(let block): show(block)
+        case .finder: showFinder()
+        case nil: break
+        }
     }
 
     private func show(_ block: Int, in target: Book? = nil) {
@@ -145,8 +164,8 @@ final class ReaderModel {
             chapter = next
             passages = library.passages(in: next)
         }
-        if inLibrary {
-            inLibrary = false
+        if screen != .page {
+            screen = .page
             sidebar = .all
         }
         switching = false
@@ -173,15 +192,33 @@ final class ReaderModel {
     }
 
     func canStep(_ by: Int) -> Bool {
-        !inLibrary && book.chapters.firstIndex(of: chapter).map { book.chapters.indices.contains($0 + by) } ?? false
+        screen == .page && book.chapters.firstIndex(of: chapter).map { book.chapters.indices.contains($0 + by) } ?? false
     }
 
     func showLibrary() {
         query = ""
         switching = false
-        inLibrary = true
+        screen = .library
         sidebar = .detailOnly
         save()
+    }
+
+    func showFinder(_ text: String? = nil) {
+        if let text { remembered = text }
+        query = ""
+        switching = false
+        screen = .finder
+        sidebar = .detailOnly
+    }
+
+    func findVerse() {
+        found = finder.find(remembered, by: rememberedBy, in: rememberedBooks)
+        searched = remembered.trimmingCharacters(in: .whitespaces)
+    }
+
+    func open(_ verse: Found) {
+        highlight = []
+        visit(verse.blocks.lowerBound)
     }
 
     func zoom(_ by: Double) { textSize = min(28, max(13, textSize + by)) }
@@ -189,7 +226,7 @@ final class ReaderModel {
     // MARK: Search
 
     func startSearch() {
-        if inLibrary { scope = .all }
+        if screen != .page { scope = .all }
         sidebar = .all
     }
 
@@ -217,8 +254,8 @@ final class ReaderModel {
     }
 
     private func save() {
-        if !inLibrary { places[book.code] = Place(offset: position - book.blocks.lowerBound, date: .now) }
-        UserDefaults.standard.set(inLibrary, forKey: "inLibrary")
+        if screen == .page { places[book.code] = Place(offset: position - book.blocks.lowerBound, date: .now) }
+        UserDefaults.standard.set(screen != .page, forKey: "inLibrary")
         UserDefaults.standard.set(try? JSONEncoder().encode(places), forKey: "places")
     }
 }

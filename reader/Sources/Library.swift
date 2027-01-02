@@ -2,7 +2,7 @@ import Foundation
 import SQLite3
 
 enum Kind: String, CaseIterable {
-    case heading, subheading, number, devanagari, bengali, uvaca, verse, synonyms, translation, para, quote, ending
+    case heading, subheading, number, devanagari, bengali, uvaca, verse, synonyms, translation, para, quote, ending, picture
 }
 
 struct Span { let start, length, flags: Int }  // UTF-16 offsets; flags: 1 italic, 2 bold
@@ -87,6 +87,16 @@ final class Library {
     }
 
     func book(_ id: Int) -> Book { books.first { $0.id == id } ?? books[0] }
+
+    func book(containing block: Int) -> Book { books.first { $0.blocks.contains(block) } ?? books[0] }
+
+    /// "Bhagavad-gītā As It Is 2.13", or the book and chapter for text outside the numbered verses.
+    func label(_ block: Int, _ ref: String?, quoted: Bool) -> String {
+        let book = book(containing: block)
+        if let ref { return (quoted ? "Quoted in " : "") + book.title + " " + book.number(ref) }
+        let chapter = book.chapter(at: block)
+        return book.title + " · " + chapter.name
+    }
 
     func passages(in chapter: Chapter) -> [Passage] {
         var out: [Passage] = []
@@ -238,6 +248,8 @@ final class Library {
         func optional(_ i: Int32) -> String? { sqlite3_column_text(stmt, i).map { String(cString: $0) } }
         func string(_ i: Int32) -> String { optional(i) ?? "" }
     }
+
+    func query(_ sql: String, bind: String? = nil, each: (Row) -> Void) { Self.query(db, sql, bind: bind, each: each) }
 
     private static func query(_ db: OpaquePointer?, _ sql: String, bind: String? = nil, each: (Row) -> Void) {
         var stmt: OpaquePointer?

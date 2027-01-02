@@ -7,6 +7,18 @@ struct LibraryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 40) {
+                Button { model.showFinder() } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "text.magnifyingglass").font(.title2)
+                        Text("Find a verse from what you remember: its sound or its meaning").font(.system(size: 17, design: .serif)).lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text("⇧⌘F").font(.callout)
+                    }
+                    .foregroundStyle(.secondary).padding(.horizontal, 16).frame(height: 50)
+                    .background(Color.primary.opacity(0.05), in: .rect(cornerRadius: 14)).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Find a verse")
                 if !model.recent.isEmpty {
                     shelf("Continue reading") {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 290, maximum: 440), spacing: 16)], spacing: 16) {
@@ -201,20 +213,22 @@ struct PickerRow: View {
 
 // MARK: Covers
 
-/// A cloth-bound cover drawn from the book's own details: colour, flower and title.
+/// The printed cover, or for books without one a cloth-bound cover drawn from the book's colour, flower and title.
 struct Cover: View {
     let book: Book
     let width: Double
     var plain = false  // too small for words
 
     var body: some View {
-        let height = width * 1.45
+        let height = width * 1.5875  // as the printed covers
         let gold = Color(red: 0.95, green: 0.82, blue: 0.56)
         let shape = UnevenRoundedRectangle(topLeadingRadius: width * 0.02, bottomLeadingRadius: width * 0.02,
                                            bottomTrailingRadius: width * 0.045, topTrailingRadius: width * 0.045)
         ZStack {
             shape.fill(cloth)
-            if plain {
+            if let art = Self.art(book.code) {
+                Image(nsImage: art).resizable().interpolation(.high).clipShape(shape)
+            } else if plain {
                 Flower(petals: petals).fill(gold.opacity(0.9), style: FillStyle(eoFill: true)).padding(width * 0.2).padding(.leading, width * 0.06)
             } else {
                 VStack(spacing: 0) {
@@ -240,7 +254,7 @@ struct Cover: View {
             }
             // The hinge of the spine.
             HStack(spacing: 0) {
-                Color.black.opacity(0.16).frame(width: width * 0.055)
+                Color.black.opacity(Self.art(book.code) == nil ? 0.16 : 0.1).frame(width: width * 0.055)
                 Color.white.opacity(0.12).frame(width: max(0.5, width * 0.008))
                 Spacer(minLength: 0)
             }
@@ -248,6 +262,15 @@ struct Cover: View {
         }
         .frame(width: width, height: height)
         .environment(\.colorScheme, .dark)
+    }
+
+    private static var arts: [String: NSImage?] = [:]
+
+    private static func art(_ code: String) -> NSImage? {
+        if let known = arts[code] { return known }
+        let image = Bundle.main.url(forResource: code, withExtension: "jpg", subdirectory: "covers").flatMap(NSImage.init(contentsOf:))
+        arts[code] = .some(image)
+        return image
     }
 
     private var extent: String {

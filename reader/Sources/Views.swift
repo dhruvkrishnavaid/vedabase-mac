@@ -15,9 +15,13 @@ struct ContentView: View {
             .frame(minWidth: 260)  // a sidebar that starts hidden otherwise opens squashed
             .navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 440)
         } detail: {
-            if model.inLibrary { LibraryView().transition(.opacity) } else { ReadingView().transition(.opacity) }
+            switch model.screen {
+            case .library: LibraryView().transition(.opacity)
+            case .finder: FindVerseView().transition(.opacity)
+            case .page: ReadingView().transition(.opacity)
+            }
         }
-        .animation(.smooth(duration: 0.25), value: model.inLibrary)
+        .animation(.smooth(duration: 0.25), value: model.screen)
         .task(id: model.query) {
             try? await Task.sleep(for: .milliseconds(120))
             if !Task.isCancelled { model.runSearch() }
@@ -39,13 +43,24 @@ struct ContentView: View {
 
 // MARK: Sidebar
 
+extension View {
+    /// Keeps a header and footer beside a list, not over it: the list would show through them.
+    func pinned(@ViewBuilder top: () -> some View, @ViewBuilder bottom: () -> some View = { EmptyView() }) -> some View {
+        VStack(spacing: 0) {
+            top()
+            self.clipped()
+            bottom()
+        }
+    }
+}
+
 struct ChapterList: View {
     @Environment(ReaderModel.self) private var model
     @State private var open: Set<String> = []
 
     var body: some View {
         let book = model.book
-        List(selection: Binding(get: { model.inLibrary ? nil : model.chapter },
+        List(selection: Binding(get: { model.screen == .page ? model.chapter : nil },
                                 set: { if let c = $0 { model.highlight = []; model.open(c) } })) {
             if book.parts.isEmpty {
                 Section { rows(book.chapters) }
@@ -59,7 +74,7 @@ struct ChapterList: View {
                 }
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) { BookSwitcher().padding(.horizontal, 10).padding(.bottom, 6) }
+        .pinned { BookSwitcher().padding(.horizontal, 10).padding(.bottom, 6) }
         .onChange(of: model.chapter, initial: true) { _, chapter in
             if let part = chapter.part { open.insert(part) }
         }
@@ -163,13 +178,6 @@ struct ResultList: View {
                 }
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            Picker("Search in", selection: $model.scope) {
-                Text("This Book (\(model.matches.count(in: model.book.id)))").tag(ReaderModel.Scope.book)
-                Text("All Books (\(model.matches.total))").tag(ReaderModel.Scope.all)
-            }
-            .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 10).padding(.bottom, 8)
-        }
         .overlay {
             if groups.isEmpty, place == nil {
                 if model.scope == .book, model.matches.total > 0 {
@@ -184,6 +192,19 @@ struct ResultList: View {
                     ContentUnavailableView.search(text: model.query)
                 }
             }
+        }
+        .pinned {
+            Picker("Search in", selection: $model.scope) {
+                Text("This Book (\(model.matches.count(in: model.book.id)))").tag(ReaderModel.Scope.book)
+                Text("All Books (\(model.matches.total))").tag(ReaderModel.Scope.all)
+            }
+            .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 10).padding(.bottom, 8)
+        } bottom: {
+            Button { model.showFinder(model.query) } label: {
+                Label("Not sure of the words? Find a Verse", systemImage: "text.magnifyingglass")
+                    .font(.callout).frame(maxWidth: .infinity).padding(10).contentShape(.rect)
+            }
+            .buttonStyle(.plain).foregroundStyle(.saffron)
         }
         .onChange(of: selected) { _, id in
             if let hit = groups.flatMap(\.hits).first(where: { $0.id == id }) { model.open(hit) }

@@ -263,6 +263,8 @@ struct Typesetter {
                     add(styled(block, serif(size), italic: true), before: size * 1.2, after: size * 0.4, line: size * 0.3, centred: true)
                 case .ending:
                     add(styled(block, serif(size * 0.94), color: .secondaryLabelColor, italic: true), before: size * 3, line: 0, centred: true)
+                case .picture:
+                    if let picture = picture(block.text) { add(picture, before: size * 1.8, after: size * 0.5, line: 0, centred: true) }
                 case .para, .number:
                     add(styled(block, serif(size)), before: afterLabel ? 0 : size * 0.9, line: size * 0.42, centred: false)
                 }
@@ -272,6 +274,20 @@ struct Typesetter {
         // Room for the floating verse control.
         add(NSAttributedString(string: " ", attributes: [.font: NSFont.systemFont(ofSize: 60)]), before: 0, line: 0, centred: false)
         return (out, starts)
+    }
+
+    /// The block holds the file's name.
+    private func picture(_ name: String) -> NSAttributedString? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: nil, subdirectory: "pictures"),
+              let image = NSImage(contentsOf: url), let pixels = image.representations.first else { return nil }
+        let scale = min(style.size * 36 / Double(pixels.pixelsWide), style.size * 40 / Double(pixels.pixelsHigh))
+        let bounds = NSSize(width: Double(pixels.pixelsWide) * scale, height: Double(pixels.pixelsHigh) * scale)
+        image.size = bounds
+        image.accessibilityDescription = (name as NSString).deletingPathExtension.components(separatedBy: " ").dropFirst().joined(separator: " ")
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = NSRect(origin: .zero, size: bounds)
+        return NSAttributedString(attachment: attachment)
     }
 
     /// Script text holds font codes, not Unicode: convert.py marks each font with its own range.

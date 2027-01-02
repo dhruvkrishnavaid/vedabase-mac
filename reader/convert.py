@@ -2,7 +2,7 @@
 
 Usage: python3 -I reader/convert.py source/export.rtf reader/library.db
 """
-import collections, mmap, multiprocessing, re, sqlite3, sys, unicodedata
+import collections, mmap, multiprocessing, pathlib, re, sqlite3, sys, unicodedata
 
 # The VedaBase fonts put Sanskrit letters on these Latin-1 codes ("Balaram" layout).
 DIACRITICS = dict(zip("äéüåèìëïöòçñùàÿÄÉÜÅÈÌËÏÖÒÇÑÙÀß", "āīūṛṝṅṇñṭḍśṣḥṁḷĀĪŪṚṜṄṆÑṬḌŚṢḤṀḶ"))
@@ -184,6 +184,73 @@ def english(s):
     return " ".join(sorted(out))
 
 
+def sound(s):
+    """How a verse sounds, spelled loosely, so 'karmanye vadhikaraste' finds karmaṇy evādhikāras te.
+    Finder.swift does the same to what is typed: keep the two alike."""
+    out = ""
+    for w in re.findall(r"\w+", fold(s.lower().replace("ṁ", "n").replace("l\u0310", "l"))):
+        for a, b in SOUNDS:
+            w = re.sub(a, b, w)
+        out += w
+    return re.sub(r"(.)\1+", r"\1", out)
+
+
+SOUNDS = [("ee", "i"), ("oo", "u"), ("ou|au", "o"), ("ai", "e"), ("x", "ks"), ("jn", "gy"), ("sh", "s"), ("ph", "f"),
+          ("([kgcjtdb])h", r"\1"), ("h(?![aeiou])", ""), ("ri|ru", "r"), ("[wb]", "v"), ("y", "i"), ("z", "j"), ("q", "k"), ("m", "n")]
+STRONG_MARKS = re.compile("[āīūṛṝṅṇṭḍśṣḥṁ]", re.I)
+
+
+def index_verses(db):
+    """One row for each verse, and for each verse quoted in a purport or essay, to find them by sound or by meaning."""
+    db.executescript("""
+        DROP TABLE IF EXISTS verse; DROP TABLE IF EXISTS sounds; DROP TABLE IF EXISTS meaning; DROP TABLE IF EXISTS word;
+        CREATE TABLE verse(id INTEGER PRIMARY KEY, first INTEGER, last INTEGER, quoted INTEGER, sound TEXT,
+                           quotes INTEGER);  -- how often the other books and purports quote it
+        CREATE VIRTUAL TABLE sounds USING fts5(sound, content='', tokenize='trigram');
+        CREATE VIRTUAL TABLE meaning USING fts5(translation, synonyms, content='', tokenize="porter unicode61 remove_diacritics 2");
+        CREATE TABLE word(text TEXT PRIMARY KEY, count INTEGER) WITHOUT ROWID;
+    """)
+    verses, now = [], None  # [first, last, quoted, {kind: text}]
+    for id, ref, kind, text in db.execute("SELECT id, ref, kind, text FROM block ORDER BY id"):
+        if kind == "quote":
+            kind = "verse" if len(STRONG_MARKS.findall(text)) > len(text) / 30 else "translation"
+            verses.append([id, id, 1, {kind: text}])
+        elif kind in ("verse", "synonyms", "translation") or ref and kind == "number":
+            new = now is None or ref != now[0] or ref is None and kind == "verse" and len(now[1][3]) > 1
+            if new:
+                now = (ref, [id, id, 0, {}])
+                verses.append(now[1])
+            now[1][1] = id
+            if kind != "number":
+                now[1][3][kind] = now[1][3].get(kind, "") + "\n" + text
+        elif ref is None:
+            now = None
+    verses = [v for v in verses if v[3]]
+    heards = [sound(re.sub(r"[\[(][^\])]*[\])]", "", v[3].get("verse", ""))) for v in verses]  # without "[Bg. 18.66]"
+    pieces = lambda s: {s[i:i + 20] for i in range(len(s) - 19)}
+    sources = collections.defaultdict(set)  # piece of a quote: the rows quoting it
+    for i, v in enumerate(verses):
+        if v[2]:
+            for piece in pieces(heards[i]):
+                sources[piece].add(i)
+    words = collections.Counter()
+    for id, ((first, last, quoted, texts), heard) in enumerate(zip(verses, heards), 1):
+        translation = texts.get("translation", "")
+        shared = collections.Counter(i for p in pieces(heard) for i in sources.get(p, ()))
+        quotes = 0 if quoted else sum(n >= 20 for n in shared.values())  # more than a shared refrain
+        db.execute("INSERT INTO verse VALUES(?,?,?,?,?,?)", (id, first, last, quoted, heard, quotes))
+        db.execute("INSERT INTO sounds(rowid,sound) VALUES(?,?)", (id, heard))
+        translation += " " + english(translation)
+        # Only the English side of "dharma-kṣetre—in the place of pilgrimage;"
+        meanings = " ".join(re.findall(r"—([^;—]*)", texts.get("synonyms", "")))
+        db.execute("INSERT INTO meaning(rowid,translation,synonyms) VALUES(?,?,?)", (id, translation, meanings))
+        words.update(re.findall(r"[^\W\d_]{3,}", fold(translation).lower()))
+    db.executemany("INSERT INTO word VALUES(?,?)", words.items())
+    db.execute("INSERT INTO sounds(sounds) VALUES('optimize')")
+    db.execute("INSERT INTO meaning(meaning) VALUES('optimize')")
+    print("verses to find:", id, "words:", len(words))
+
+
 class Converter:
     """Collects books, chapters and blocks from the paragraphs of the export."""
 
@@ -279,10 +346,49 @@ def volume(src, i):
     return out.books, out.unknown, out.odd
 
 
-def main(src, dst):
+# How the captions of the 1972 edition's plates begin in the export; some plates have theirs in the picture.
+PLATES = {"1-04": "Śrīla Bhaktisiddhānta", "1-05": "Śrīla Gaura Kiśora", "1-06": "Śrīla Bhaktivinode", "1-07": "Lord Śrī Kṛṣṇa Caitanya",
+          "1-12": "Vyāsadeva meditating", "1-13": "After respectfully", "1-14": "Lord Śrī Kṛṣṇa appeared",
+          "1-15": "Lord Śrī Kṛṣṇa, the Personality", "1-17": "Without knowing",
+          **{f"2-{i:02}": f"PLATE {n}" for i, n in enumerate("ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN THIRTEEN FOURTEEN".split(), 4)}}
+
+
+def plates(src, folder):
+    """A chapter with the pictures of the 1972 First Canto, saved by pictures.py."""
+    files = sorted(p.name for p in pathlib.Path(folder).glob("[12]-*") if "page" not in p.name and "Jacket" not in p.name)
+    if not files:
+        return None
+    lines = []
+    with open(src, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        for mark, before, after in ((b"and foremost scholar and devotee", 1500, 6000), (b"PLATE ONE", 500, 30000)):
+            at = m.rfind(mark)
+            data = m[m.find(b"\\pard", at - before):at + after]
+            lines += [flatten(runs, hidden=True)[0].strip() for _, runs in paragraphs(data)]
+    blocks = []
+    for name in files:
+        if name[:2] not in {b[2][:2] for b in blocks if b[1] == "picture"}:
+            title = {"1": "Part One: Chapters 1–7", "2": "Part Two: Chapters 8–12"}[name[0]]
+            blocks.append((None, "subheading", title, []))
+        blocks.append((None, "picture", name, []))
+        start = PLATES.get(name[:4])
+        if not start:
+            continue
+        i = next(i for i, line in enumerate(lines) if line == start or not start.startswith("PLATE") and line.startswith(start))
+        if start.startswith("PLATE"):
+            end = next(j for j in range(i + 1, len(lines)) if re.match(r"PLATE |Plate \d+ [Mm]issing|\(Part", lines[j]))
+            blocks += [(None, "para", line, []) for line in lines[i + 1:end] if line]
+        else:
+            blocks.append((None, "para", re.sub(r"\s*\n\s*", " ", lines[i]), []))
+    return {"part": "Pictures", "number": None, "name": "Plates from the 1972 Edition", "blocks": blocks}
+
+
+def main(src, dst, pictures="../pictures/Srimad-Bhagavatam 1972"):
     with multiprocessing.Pool() as pool:
         volumes = pool.starmap(volume, [(src, i) for i in range(len(BOOKS) + 1)])
     books = [book for v in volumes for book in v[0]]
+    gallery = plates(src, pictures)
+    if gallery:
+        books[1][1].append(gallery)  # last, so that saved places in the book stay right
     unknown, odd = (sum((v[k] for v in volumes), collections.Counter()) for k in (1, 2))
     db = sqlite3.connect(dst)
     db.executescript("""
@@ -310,13 +416,14 @@ def main(src, dst):
                 row += 1
                 db.execute("INSERT INTO block VALUES(?,?,?,?,?)",
                            (row, ref, kind, text, " ".join(str(n) for s in spans for n in s)))
-                if kind not in SCRIPTS and kind not in ("number", "heading"):
+                if kind not in SCRIPTS and kind not in ("number", "heading", "picture"):
                     db.execute("INSERT INTO search(rowid,text,english) VALUES(?,?,?)", (row, text, english(text)))
             db.execute("INSERT INTO chapter(book,part,number,name,first,last) VALUES(?,?,?,?,?,?)",
                        (b, ch["part"], ch["number"], ch["name"], first, row))
     db.execute("CREATE INDEX block_ref ON block(ref) WHERE ref IS NOT NULL")
     db.execute("CREATE INDEX block_kind ON block(kind)")
     db.execute("INSERT INTO search(search) VALUES('optimize')")
+    index_verses(db)
     db.commit()
     db.execute("VACUUM")
 

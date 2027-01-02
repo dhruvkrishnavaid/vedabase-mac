@@ -5,3 +5,5 @@ dist/
 reader/build/
 reader/*.db
 reader/fonts/
+reader/covers/
+pictures/
