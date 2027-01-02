@@ -246,6 +246,7 @@ struct MarksView: View {
         .navigationTitle("Bookmarks and Notes")
         .navigationSubtitle(model.marks.all.count == 1 ? "1 mark" : "\(model.marks.all.count) marks")
         .toolbar {
+            ToolbarItem(placement: .navigation) { BackButton() }
             ToolbarItem(placement: .navigation) {
                 Button("Library", systemImage: "books.vertical") { model.showLibrary() }.help("Library (⌘L)")
             }

@@ -8,14 +8,28 @@ struct ContentView: View {
         @Bindable var model = model
         NavigationSplitView(columnVisibility: $model.sidebar) {
             Group {
-                if model.query.isEmpty { ChapterList() } else { ResultList() }
+                if !model.query.isEmpty {
+                    ResultList()
+                } else if model.screen == .page {
+                    ChapterList()
+                } else {
+                    ContentUnavailableView {
+                        Label("Search All Books", systemImage: "magnifyingglass")
+                    } description: {
+                        Text("Type words, or a verse like SB 1.2.6")
+                    } actions: {
+                        Button("Close") { model.endSearch() }
+                    }
+                }
             }
+            .toolbar(removing: model.screen == .page ? nil : .sidebarToggle)
             .searchable(text: $model.query, placement: .sidebar, prompt: "Search, or a verse like SB 1.2.6")
             .searchFocused($searchFocus)
             .frame(minWidth: 260)  // a sidebar that starts hidden otherwise opens squashed
             .navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 440)
         } detail: {
             switch model.screen {
+            case .home: HomeView().transition(.opacity)
             case .library: LibraryView().transition(.opacity)
             case .finder: FindVerseView().transition(.opacity)
             case .marks: MarksView().transition(.opacity)
@@ -23,10 +37,15 @@ struct ContentView: View {
             }
         }
         .animation(.smooth(duration: 0.25), value: model.screen)
+        .sheet(isPresented: Binding(get: { model.switching && !model.switchesInSidebar }, set: { if !$0 { model.switching = false } })) {
+            BookPicker()
+        }
         .task(id: model.query) {
             try? await Task.sleep(for: .milliseconds(120))
             if !Task.isCancelled { model.runSearch() }
         }
+        .onChange(of: searchFocus) { _, focused in if !focused { model.endSearch() } }
+        .onChange(of: model.query) { _, query in if query.isEmpty, !searchFocus { model.endSearch() } }
         .onChange(of: model.searchFocused) { _, wanted in
             guard wanted else { return }
             model.searchFocused = false
@@ -64,9 +83,11 @@ struct ChapterList: View {
         List(selection: Binding(get: { model.screen == .page ? model.chapter : nil },
                                 set: { if let c = $0 { model.highlight = []; model.open(c) } })) {
             ForEach(book.sections) { section in
-                if let part = section.part {
-                    Section(part, isExpanded: Binding(get: { open.contains(part) }, set: { open.toggle(part, $0) })) {
+                if let part = section.part, !section.isOnlyItsTitle {
+                    Section(isExpanded: Binding(get: { open.contains(part) }, set: { open.toggle(part, $0) })) {
                         rows(section.chapters)
+                    } header: {
+                        Text(book.short(part)).lineLimit(2).help(part)
                     }
                 } else {
                     Section { rows(section.chapters) }
@@ -235,6 +256,17 @@ struct ResultList: View {
     }
 }
 
+/// Back to wherever this screen was opened from.
+struct BackButton: View {
+    @Environment(ReaderModel.self) private var model
+
+    var body: some View {
+        Button("Back", systemImage: "arrow.uturn.backward") { model.back() }
+            .disabled(model.history.isEmpty)
+            .help(model.history.isEmpty ? "Back" : "Back to \(model.backTitle) (⌥⌘←)")
+    }
+}
+
 // MARK: Reading
 
 struct ReadingView: View {
@@ -251,19 +283,18 @@ struct ReadingView: View {
         .ignoresSafeArea(edges: [.top, .bottom])
         .overlay(alignment: .bottom) { VerseBar().padding(.bottom, 18) }
         .navigationTitle(model.chapter.name)
-        .navigationSubtitle([model.book.title, model.chapter.shortPart, model.chapter.number.map { "Chapter \($0)" }]
-            .compactMap { $0 }.joined(separator: " · "))
+        .navigationSubtitle([model.book.title, model.chapter.shortPart.map(model.book.short), model.chapter.number.map { "Chapter \($0)" }]
+            .compactMap { $0 }.filter { $0 != model.chapter.name }.joined(separator: " · "))
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button("Library", systemImage: "books.vertical") { model.showLibrary() }.help("Library (⌘L)")
             }
             ToolbarItemGroup(placement: .navigation) {
-                Button("Previous Chapter", systemImage: "chevron.left") { model.step(-1) }.disabled(!model.canStep(-1))
-                Button("Next Chapter", systemImage: "chevron.right") { model.step(1) }.disabled(!model.canStep(1))
+                Button("Previous Chapter", systemImage: "chevron.left") { model.step(-1) }.disabled(!model.canStep(-1)).help("Previous chapter (⌘[)")
+                Button("Next Chapter", systemImage: "chevron.right") { model.step(1) }.disabled(!model.canStep(1)).help("Next chapter (⌘])")
             }
             ToolbarItem {
-                Button("Back", systemImage: "arrow.uturn.backward") { model.back() }
-                    .disabled(model.history.isEmpty).help("Back to where you were")
+                BackButton()
             }
             ToolbarItemGroup {
                 let marked = model.bookmark != nil
@@ -284,8 +315,8 @@ struct ReadingView: View {
                 }
             }
             ToolbarItemGroup {
-                Button("Smaller Text", systemImage: "textformat.size.smaller") { model.zoom(-1) }
-                Button("Bigger Text", systemImage: "textformat.size.larger") { model.zoom(1) }
+                Button("Smaller Text", systemImage: "textformat.size.smaller") { model.zoom(-1) }.help("Smaller text (⌘−)")
+                Button("Bigger Text", systemImage: "textformat.size.larger") { model.zoom(1) }.help("Bigger text (⌘+)")
             }
             ToolbarItem {
                 Menu("Show", systemImage: "eye") {

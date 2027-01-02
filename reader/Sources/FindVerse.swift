@@ -53,6 +53,7 @@ struct FindVerseView: View {
         .navigationTitle("Find a Verse")
         .navigationSubtitle(model.rememberedBooks.isEmpty ? "In all books" : "In \(model.rememberedBooks.count) of \(model.library.verseBooks.count) books")
         .toolbar {
+            ToolbarItem(placement: .navigation) { BackButton() }
             ToolbarItem(placement: .navigation) {
                 Button("Library", systemImage: "books.vertical") { model.showLibrary() }.help("Library (⌘L)")
             }

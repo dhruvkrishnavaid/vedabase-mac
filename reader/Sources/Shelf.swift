@@ -38,6 +38,7 @@ struct LibraryView: View {
         .navigationTitle("Library")
         .navigationSubtitle("\(model.library.books.count) books")
         .toolbar {
+            ToolbarItem(placement: .navigation) { BackButton() }
             ToolbarItem {
                 Button("Bookmarks and Notes", systemImage: "bookmark") { model.showMarks() }.help("Bookmarks and notes (⇧⌘B)")
             }
@@ -106,12 +107,13 @@ struct ContinueCard: View {
                 Cover(book: book, width: 54, plain: true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(book.title).font(.headline).lineLimit(1)
-                    Text([chapter.shortPart, chapter.number.map { "Chapter \($0)" }].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary)
+                    let place = [chapter.shortPart.map(book.short), chapter.number.map { "Chapter \($0)" }]
+                        .compactMap { $0 }.filter { $0 != chapter.name }.joined(separator: " · ")
+                    if !place.isEmpty { Text(place).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                     Text(chapter.name).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     if model.isFinished(book) {
                         Label("Completed", systemImage: "checkmark.circle.fill").font(.callout.weight(.medium)).foregroundStyle(Color.saffron)
-                    } else {
+                    } else if model.recent.contains(book) {  // not before it has been opened
                         ProgressView(value: min(1, max(0, done))).controlSize(.small).tint(.saffron)
                             .accessibilityLabel("\(Int(done * 100)) percent read")
                     }
@@ -135,7 +137,6 @@ struct BookSwitcher: View {
     @State private var hovering = false
 
     var body: some View {
-        @Bindable var model = model
         Button { model.switching.toggle() } label: {
             HStack(spacing: 11) {
                 Cover(book: model.book, width: 32, plain: true)
@@ -156,7 +157,8 @@ struct BookSwitcher: View {
         .onHover { hovering = $0 }
         .help("Switch book (⌘O)")
         .accessibilityLabel("Switch book. Open: \(model.book.title)")
-        .popover(isPresented: $model.switching, arrowEdge: .trailing) { BookPicker() }
+        .popover(isPresented: Binding(get: { model.switching && model.switchesInSidebar }, set: { if !$0 { model.switching = false } }),
+                 arrowEdge: .trailing) { BookPicker() }
     }
 }
 
@@ -187,10 +189,15 @@ struct BookPicker: View {
                 .padding(.horizontal, 8).padding(.bottom, 8)
             }
             Divider()
-            Button { model.showLibrary() } label: {
-                Label("Show Library", systemImage: "books.vertical").frame(maxWidth: .infinity).padding(10).contentShape(.rect)
+            HStack(spacing: 0) {
+                Button { model.showLibrary() } label: {
+                    Label("Show Library", systemImage: "books.vertical").frame(maxWidth: .infinity).padding(10).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                if !model.switchesInSidebar {
+                    Button("Cancel") { model.switching = false }.keyboardShortcut(.cancelAction).padding(.trailing, 12)
+                }
             }
-            .buttonStyle(.plain)
         }
         .frame(width: 330, height: 460)
         .onAppear { focused = true }

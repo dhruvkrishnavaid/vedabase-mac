@@ -48,6 +48,9 @@ struct Book: Identifiable, Hashable {
         let id: Int
         let part: String?
         var chapters: [Chapter]
+
+        /// A part with one chapter of the same name, which needs no opening and closing.
+        var isOnlyItsTitle: Bool { chapters.count == 1 && chapters[0].name == part }
     }
 
     init(id: Int, code: String, title: String, subtitle: String, shelf: String, chapters: [Chapter]) {
@@ -70,6 +73,13 @@ struct Book: Identifiable, Hashable {
 
     /// "2.13" for "Bg 2.13"; "Ādi 1.1" stays.
     func number(_ ref: String) -> String { ref.hasPrefix(code + " ") ? String(ref.dropFirst(code.count + 1)) : ref }
+
+    /// A part without the book's own name before it: "#3, June 1994", not "ISKCON Communications Journal – #3, June 1994".
+    func short(_ part: String) -> String {
+        guard part.hasPrefix(title) else { return part }
+        let rest = part.dropFirst(title.count).drop { " –—-·:,".contains($0) }
+        return rest.isEmpty ? part : String(rest)
+    }
 
     func chapter(at block: Int) -> Chapter { chapters.last { $0.blocks.lowerBound <= block } ?? chapters[0] }
 }

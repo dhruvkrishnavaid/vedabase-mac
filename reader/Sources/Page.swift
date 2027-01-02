@@ -313,11 +313,7 @@ struct PageView: NSViewRepresentable {
 
         @objc private func copyVerse(_ sender: NSMenuItem) {
             guard let passage = passages.first(where: { $0.id == sender.representedObject as? Int }) else { return }
-            let verse = passage.blocks.filter { [.uvaca, .verse].contains($0.kind) }.map(\.text).joined(separator: "\n")
-            let translation = passage.blocks.first { $0.kind == .translation }?.text ?? ""
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString("\(verse)\n\n\(translation)\n\n\(book?.title ?? "") \(passage.ref.flatMap { book?.number($0) } ?? "")",
-                                           forType: .string)
+            model.copyVerse(passage)
         }
     }
 }

@@ -22,9 +22,9 @@ This makes `reader/build/VedaBase Library`, the folder the app asks for, and `re
 
 ## Build the dmg
 
-`VERSION=2.1 bash reader/package.sh --with-books` makes `dist/VedaBase-2.1-with-books.dmg`. Without `--with-books` the app comes empty and asks for a library folder.
+`VERSION=2.2 bash reader/package.sh --with-books` makes `dist/VedaBase-2.2-with-books.dmg`. Without `--with-books` the app comes empty and asks for a library folder.
 
-Push a tag such as `v2.1` and `.github/workflows/dmg.yml` builds the dmg with the library inside and publishes it, with the text in `release-notes.md`. Run the workflow by hand to test the build without publishing.
+Push a tag such as `v2.2` and `.github/workflows/dmg.yml` builds the dmg with the library inside and publishes it, with the text in `release-notes.md`. Run the workflow by hand to test the build without publishing.
 
 ### Update the library
 
